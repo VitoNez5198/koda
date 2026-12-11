@@ -19,6 +19,8 @@ interface SearchViewProps {
   onPlayTrack: (track: Track) => void;
   onOpenBrowseItem: (item: PlaylistItem) => void;
   onOpenTrackMenu: (event: React.MouseEvent, track: Track) => void;
+  onPrefetchTrack?: (track: Track) => void;
+  onCancelPrefetch?: () => void;
 }
 
 const SEARCH_FILTERS: { id: SearchFilter; label: string }[] = [
@@ -40,6 +42,8 @@ export function SearchView({
   onPlayTrack,
   onOpenBrowseItem,
   onOpenTrackMenu,
+  onPrefetchTrack,
+  onCancelPrefetch,
 }: SearchViewProps) {
   const songs = (results?.songs ?? []).map(dtoToTrack);
   const videos = (results?.videos ?? []).map(dtoToTrack);
@@ -92,6 +96,8 @@ export function SearchView({
             tabIndex={0}
             className={`track-row ${isActive ? "track-row--active" : ""}`}
             onClick={() => onPlayTrack(track)}
+            onMouseEnter={() => onPrefetchTrack?.(track)}
+            onMouseLeave={() => onCancelPrefetch?.()}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();

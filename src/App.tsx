@@ -108,6 +108,7 @@ export function App() {
   const [lyricsSource, setLyricsSource] = useState<string>("Letras de ejemplo");
   const [lyricsLoading, setLyricsLoading] = useState<boolean>(false);
   const [lyricsFullscreenOpen, setLyricsFullscreenOpen] = useState<boolean>(false);
+  const [lyricOffsets, setLyricOffsets] = useState<Record<string, number>>({});
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -115,11 +116,14 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const preloadAudioRef = useRef<HTMLAudioElement | null>(null);
   const playRequestIdRef = useRef<number>(0);
   const loadedVideoIdRef = useRef<string | null>(null);
   const streamCacheRef = useRef<
     Map<string, { url: string; qualityLabel: string; expiresAt: number }>
   >(new Map());
+  const inFlightPrefetchRef = useRef<Set<string>>(new Set());
+  const hoverPrefetchTimerRef = useRef<number | null>(null);
   const retriedWithYtDlpRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((message: string) => {
@@ -165,7 +169,7 @@ export function App() {
       currentTrack.videoId,
       currentTrack.title,
       currentTrack.artist,
-      audioDurationSec > 0 ? audioDurationSec : currentTrack.durationSec,
+      currentTrack.durationSec,
     )
       .then((res) => {
         if (cancelled) return;
@@ -187,7 +191,6 @@ export function App() {
       cancelled = true;
     };
   }, [
-    audioDurationSec,
     currentTrack.artist,
     currentTrack.durationSec,
     currentTrack.id,
@@ -433,37 +436,88 @@ export function App() {
     [isMuted, showToast, volume],
   );
 
+  const prefetchTrackStream = useCallback(async (track: Track, warmAudioBuffer = false) => {
+    const vid = track.videoId;
+    if (!vid) return;
+
+    const existing = streamCacheRef.current.get(vid);
+    if (existing && existing.expiresAt > Date.now()) {
+      if (warmAudioBuffer && preloadAudioRef.current && preloadAudioRef.current.src !== existing.url) {
+        preloadAudioRef.current.src = existing.url;
+        preloadAudioRef.current.load();
+      }
+      return;
+    }
+
+    if (inFlightPrefetchRef.current.has(vid)) return;
+    inFlightPrefetchRef.current.add(vid);
+
+    try {
+      const stream = await resolveAudioStream(vid, "256", false);
+      streamCacheRef.current.set(vid, {
+        url: stream.url,
+        qualityLabel: stream.qualityLabel,
+        expiresAt: Date.now() + 20 * 60 * 1000,
+      });
+      if (warmAudioBuffer && preloadAudioRef.current) {
+        preloadAudioRef.current.src = stream.url;
+        preloadAudioRef.current.load();
+      }
+    } catch {
+      // Silencioso en precarga
+    } finally {
+      inFlightPrefetchRef.current.delete(vid);
+    }
+  }, []);
+
+  const schedulePrefetchTrack = useCallback(
+    (track: Track) => {
+      if (!track.videoId) return;
+      if (hoverPrefetchTimerRef.current) {
+        window.clearTimeout(hoverPrefetchTimerRef.current);
+      }
+      hoverPrefetchTimerRef.current = window.setTimeout(() => {
+        hoverPrefetchTimerRef.current = null;
+        void prefetchTrackStream(track, false);
+      }, 160);
+    },
+    [prefetchTrackStream],
+  );
+
+  const cancelPrefetchTrack = useCallback(() => {
+    if (hoverPrefetchTimerRef.current) {
+      window.clearTimeout(hoverPrefetchTimerRef.current);
+      hoverPrefetchTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     if (queue.length < 2) return;
     const currentIdx = queue.findIndex((t) => t.id === currentTrack.id);
     if (currentIdx === -1) return;
     const nextIdx = (currentIdx + 1) % queue.length;
     const nextTrack = queue[nextIdx];
-    const nextVideoId = nextTrack?.videoId;
-    if (!nextVideoId || nextVideoId === currentTrack.videoId) return;
+    if (!nextTrack?.videoId || nextTrack.videoId === currentTrack.videoId) return;
 
-    const existing = streamCacheRef.current.get(nextVideoId);
-    if (existing && existing.expiresAt > Date.now()) return;
-
-    let cancelled = false;
     const timer = window.setTimeout(() => {
-      resolveAudioStream(nextVideoId, "256", false)
-        .then((stream) => {
-          if (cancelled) return;
-          streamCacheRef.current.set(nextVideoId, {
-            url: stream.url,
-            qualityLabel: stream.qualityLabel,
-            expiresAt: Date.now() + 20 * 60 * 1000,
-          });
-        })
-        .catch(() => {});
-    }, 1200);
+      void prefetchTrackStream(nextTrack, true);
+    }, 900);
 
     return () => {
-      cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [currentTrack.id, currentTrack.videoId, queue]);
+  }, [currentTrack.id, currentTrack.videoId, prefetchTrackStream, queue]);
+
+  useEffect(() => {
+    if (!isPlaying || !currentTrack.videoId) return;
+    const timer = window.setInterval(() => {
+      const audio = audioRef.current;
+      if (audio && !audio.paused) {
+        setCurrentTimeSec(Math.round(audio.currentTime * 20) / 20);
+      }
+    }, 80);
+    return () => window.clearInterval(timer);
+  }, [currentTrack.videoId, isPlaying]);
 
   const handleTogglePlay = useCallback(() => {
     const audio = audioRef.current;
@@ -626,6 +680,8 @@ export function App() {
       if (autoPlay && cached[0]) {
         setQueue(cached);
         void startTrackPlayback(cached[0]);
+      } else {
+        cached.slice(0, 2).forEach((t) => void prefetchTrackStream(t, false));
       }
       return;
     }
@@ -641,6 +697,8 @@ export function App() {
       if (autoPlay && tracks[0]) {
         setQueue(tracks);
         void startTrackPlayback(tracks[0]);
+      } else {
+        tracks.slice(0, 2).forEach((t) => void prefetchTrackStream(t, false));
       }
     } catch (err) {
       showToast(
@@ -684,7 +742,7 @@ export function App() {
           thumbnailUrl: mix.thumbnailUrl,
           trackIds: [],
         },
-        true,
+        false,
       );
       return;
     }
@@ -863,11 +921,28 @@ export function App() {
       .filter((t): t is Track => Boolean(t));
   }, [homeTracks, likedIds, queue, selectedPlaylist, ytmTracksByBrowseId]);
 
+  const currentLyricOffset = lyricOffsets[currentTrack.id] ?? 0;
+
+  const handleChangeLyricOffset = (delta: number) => {
+    setLyricOffsets((prev) => ({
+      ...prev,
+      [currentTrack.id]: Math.round(((prev[currentTrack.id] ?? 0) + delta) * 10) / 10,
+    }));
+  };
+
+  const handleResetLyricOffset = () => {
+    setLyricOffsets((prev) => ({
+      ...prev,
+      [currentTrack.id]: 0,
+    }));
+  };
+
   const isSearching = searchQuery.trim().length > 0;
   const canGoBack = isSearching || selectedPlaylist !== null;
 
   return (
     <div className="app-shell">
+      <audio ref={preloadAudioRef} preload="auto" muted style={{ display: "none" }} />
       <audio
         ref={audioRef}
         preload="auto"
@@ -986,6 +1061,8 @@ export function App() {
             onPlayTrack={(track) => void startTrackPlayback(track)}
             onOpenBrowseItem={(item) => void openPlaylistOrBrowseItem(item, false)}
             onOpenTrackMenu={(e, track) => openTrackMenu(e, track, null, false)}
+            onPrefetchTrack={schedulePrefetchTrack}
+            onCancelPrefetch={cancelPrefetchTrack}
           />
         ) : (
           <HomeView
@@ -1009,6 +1086,8 @@ export function App() {
             onOpenTrackMenu={(e, track, playlist) =>
               openTrackMenu(e, track, playlist, false)
             }
+            onPrefetchTrack={schedulePrefetchTrack}
+            onCancelPrefetch={cancelPrefetchTrack}
           />
         )}
 
@@ -1021,6 +1100,7 @@ export function App() {
           lyricsSynced={lyricsSynced}
           lyricsSource={lyricsSource}
           lyricsLoading={lyricsLoading}
+          lyricOffsetSec={currentLyricOffset}
           onSeek={handleSeek}
           onOpenFullscreenLyrics={() => setLyricsFullscreenOpen(true)}
           queue={queue}
@@ -1066,6 +1146,9 @@ export function App() {
           lyricsSynced={lyricsSynced}
           lyricsSource={lyricsSource}
           lyricsLoading={lyricsLoading}
+          lyricOffsetSec={currentLyricOffset}
+          onChangeOffset={handleChangeLyricOffset}
+          onResetOffset={handleResetLyricOffset}
           onClose={() => setLyricsFullscreenOpen(false)}
           onTogglePlay={handleTogglePlay}
           onPrev={handlePrev}

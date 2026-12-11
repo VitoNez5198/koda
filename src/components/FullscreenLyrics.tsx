@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { LyricLine, Track, formatTime } from "../data/mockLibrary";
 
 interface FullscreenLyricsProps {
@@ -13,6 +13,9 @@ interface FullscreenLyricsProps {
   lyricsSynced: boolean;
   lyricsSource: string;
   lyricsLoading: boolean;
+  lyricOffsetSec: number;
+  onChangeOffset: (delta: number) => void;
+  onResetOffset: () => void;
   onClose: () => void;
   onTogglePlay: () => void;
   onPrev: () => void;
@@ -32,6 +35,9 @@ export function FullscreenLyrics({
   lyricsSynced,
   lyricsSource,
   lyricsLoading,
+  lyricOffsetSec,
+  onChangeOffset,
+  onResetOffset,
   onClose,
   onTogglePlay,
   onPrev,
@@ -39,7 +45,6 @@ export function FullscreenLyrics({
   onSeek,
   onToggleLike,
 }: FullscreenLyricsProps) {
-  const activeLineRef = useRef<HTMLButtonElement | null>(null);
   const [winFullscreen, setWinFullscreen] = useState(false);
 
   const totalSec = durationSec > 0 ? durationSec : currentTrack.durationSec;
@@ -50,7 +55,7 @@ export function FullscreenLyrics({
     lyrics.length === 0 || !lyricsSynced
       ? -1
       : lyrics.reduce((best, line, idx) => {
-          if (currentTimeSec + 0.15 >= line.timeSec) return idx;
+          if (currentTimeSec + lyricOffsetSec >= line.timeSec) return idx;
           return best;
         }, -1);
 
@@ -73,14 +78,6 @@ export function FullscreenLyrics({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onClose]);
 
-  useEffect(() => {
-    if (activeLyricIndex < 0) return;
-    activeLineRef.current?.scrollIntoView({
-      behavior: "smooth",
-      block: "center",
-    });
-  }, [activeLyricIndex, currentTrack.id]);
-
   const handleBarSeek = (event: React.MouseEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
@@ -98,8 +95,25 @@ export function FullscreenLyrics({
     }
   };
 
+  const prevLine = activeLyricIndex > 0 ? lyrics[activeLyricIndex - 1] : null;
+  const currentLine = activeLyricIndex >= 0 ? lyrics[activeLyricIndex] : null;
+  const nextLine =
+    activeLyricIndex >= 0
+      ? lyrics[activeLyricIndex + 1] ?? null
+      : lyrics[0] ?? null;
+
+  const formattedOffset =
+    lyricOffsetSec === 0
+      ? "0.0s"
+      : `${lyricOffsetSec > 0 ? "+" : ""}${lyricOffsetSec.toFixed(1)}s`;
+
   return (
-    <div className="fs-lyrics-overlay" role="dialog" aria-modal="true" aria-label="Letras en pantalla completa">
+    <div
+      className="fs-lyrics-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Letras en pantalla completa"
+    >
       <div
         className="fs-lyrics-bg"
         aria-hidden="true"
@@ -122,6 +136,35 @@ export function FullscreenLyrics({
         </div>
 
         <div className="fs-lyrics-top-actions">
+          {lyricsSynced && (
+            <div className="fs-sync-pill" title="Ajustar sincronización de letra">
+              <button
+                type="button"
+                className="fs-sync-btn"
+                aria-label="Atrasar letra 0.5 segundos"
+                onClick={() => onChangeOffset(-0.5)}
+              >
+                -0.5s
+              </button>
+              <button
+                type="button"
+                className="fs-sync-value"
+                title="Restablecer sincronización"
+                onClick={onResetOffset}
+              >
+                {formattedOffset}
+              </button>
+              <button
+                type="button"
+                className="fs-sync-btn"
+                aria-label="Adelantar letra 0.5 segundos"
+                onClick={() => onChangeOffset(0.5)}
+              >
+                +0.5s
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             className="secondary-pill-btn fs-top-btn"
@@ -247,7 +290,10 @@ export function FullscreenLyrics({
           </div>
         </section>
 
-        <section className="fs-lyrics-stage scroller" aria-label="Versos">
+        <section
+          className={`fs-lyrics-stage ${lyricsSynced ? "fs-lyrics-stage--spotlight" : "scroller"}`}
+          aria-label="Versos"
+        >
           {lyricsLoading ? (
             <div className="fs-lyrics-empty">
               <span className="material-symbol spin-icon" style={{ fontSize: 32 }}>
@@ -262,32 +308,51 @@ export function FullscreenLyrics({
               </span>
               <p>Esta pista no tiene letra disponible.</p>
             </div>
+          ) : lyricsSynced ? (
+            <div key={activeLyricIndex} className="fs-spotlight-stack">
+              <div className="fs-spotlight-slot">
+                {prevLine && (
+                  <button
+                    type="button"
+                    className="fs-spotlight-line fs-spotlight-line--prev"
+                    onClick={() => onSeek(prevLine.timeSec)}
+                  >
+                    {prevLine.text}
+                  </button>
+                )}
+              </div>
+
+              <div className="fs-spotlight-slot">
+                {currentLine ? (
+                  <p className="fs-spotlight-line fs-spotlight-line--current">
+                    {currentLine.text}
+                  </p>
+                ) : (
+                  <p className="fs-spotlight-line fs-spotlight-line--intro">
+                    • • •
+                  </p>
+                )}
+              </div>
+
+              <div className="fs-spotlight-slot">
+                {nextLine && (
+                  <button
+                    type="button"
+                    className="fs-spotlight-line fs-spotlight-line--next"
+                    onClick={() => onSeek(nextLine.timeSec)}
+                  >
+                    {nextLine.text}
+                  </button>
+                )}
+              </div>
+            </div>
           ) : (
             <div className="fs-lyrics-lines">
-              {lyrics.map((line, idx) => {
-                const isActive = idx === activeLyricIndex;
-                const isPast = activeLyricIndex >= 0 && idx < activeLyricIndex;
-                return (
-                  <button
-                    key={`${line.timeSec}-${idx}`}
-                    ref={isActive ? activeLineRef : null}
-                    type="button"
-                    disabled={!lyricsSynced}
-                    onClick={() => {
-                      if (lyricsSynced) onSeek(line.timeSec);
-                    }}
-                    className={`fs-lyrics-line ${
-                      isActive
-                        ? "fs-lyrics-line--active"
-                        : isPast
-                          ? "fs-lyrics-line--past"
-                          : ""
-                    }`}
-                  >
-                    {line.text}
-                  </button>
-                );
-              })}
+              {lyrics.map((line, idx) => (
+                <p key={`${line.timeSec}-${idx}`} className="fs-lyrics-line">
+                  {line.text}
+                </p>
+              ))}
             </div>
           )}
         </section>

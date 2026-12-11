@@ -10,6 +10,7 @@ interface NowPlayingPanelProps {
   lyricsSynced: boolean;
   lyricsSource: string;
   lyricsLoading: boolean;
+  lyricOffsetSec: number;
   onSeek: (sec: number) => void;
   onOpenFullscreenLyrics: () => void;
   queue: Track[];
@@ -27,6 +28,7 @@ export function NowPlayingPanel({
   lyricsSynced,
   lyricsSource,
   lyricsLoading,
+  lyricOffsetSec,
   onSeek,
   onOpenFullscreenLyrics,
   queue,
@@ -35,21 +37,28 @@ export function NowPlayingPanel({
   onOpenQueueTrackMenu,
 }: NowPlayingPanelProps) {
   const [activeTab, setActiveTab] = useState<"lyrics" | "queue">("lyrics");
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const activeLineRef = useRef<HTMLParagraphElement | null>(null);
 
   const activeLyricIndex =
     lyrics.length === 0 || !lyricsSynced
       ? -1
       : lyrics.reduce((best, line, idx) => {
-          if (currentTimeSec + 0.15 >= line.timeSec) return idx;
+          if (currentTimeSec + lyricOffsetSec >= line.timeSec) return idx;
           return best;
         }, -1);
 
   useEffect(() => {
     if (activeTab !== "lyrics" || activeLyricIndex < 0) return;
-    activeLineRef.current?.scrollIntoView({
+    const container = scrollContainerRef.current;
+    const el = activeLineRef.current;
+    if (!container || !el) return;
+
+    const targetTop =
+      el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2;
+    container.scrollTo({
+      top: Math.max(0, targetTop),
       behavior: "smooth",
-      block: "center",
     });
   }, [activeLyricIndex, activeTab, currentTrack.id]);
 
@@ -122,7 +131,7 @@ export function NowPlayingPanel({
       <div className="lyrics-card">
         {activeTab === "lyrics" ? (
           <>
-            <div className="lyrics-scroll scroller">
+            <div ref={scrollContainerRef} className="lyrics-scroll scroller">
               {lyricsLoading ? (
                 <div className="panel-empty-hint">
                   <span className="material-symbol spin-icon" style={{ fontSize: 20 }}>

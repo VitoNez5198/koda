@@ -27,6 +27,8 @@ interface HomeViewProps {
     track: Track,
     playlist: PlaylistItem | null,
   ) => void;
+  onPrefetchTrack?: (track: Track) => void;
+  onCancelPrefetch?: () => void;
 }
 
 function TrackListRow({
@@ -36,6 +38,8 @@ function TrackListRow({
   playlist,
   onPlay,
   onOpenMenu,
+  onPrefetch,
+  onCancelPrefetch,
 }: {
   track: Track;
   index: number;
@@ -47,6 +51,8 @@ function TrackListRow({
     track: Track,
     playlist: PlaylistItem | null,
   ) => void;
+  onPrefetch?: (track: Track) => void;
+  onCancelPrefetch?: () => void;
 }) {
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Enter" || event.key === " ") {
@@ -62,6 +68,8 @@ function TrackListRow({
       className={`track-row ${isActive ? "track-row--active" : ""}`}
       onClick={() => onPlay(track)}
       onKeyDown={handleKeyDown}
+      onMouseEnter={() => onPrefetch?.(track)}
+      onMouseLeave={() => onCancelPrefetch?.()}
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -126,6 +134,8 @@ export function HomeView({
   onPlayMix,
   onSelectQuickItem,
   onOpenTrackMenu,
+  onPrefetchTrack,
+  onCancelPrefetch,
 }: HomeViewProps) {
   if (selectedPlaylist) {
     const count = selectedPlaylist.pinnedLikes && !selectedPlaylist.browseId
@@ -220,6 +230,8 @@ export function HomeView({
                   playlist={selectedPlaylist}
                   onPlay={onPlayTrack}
                   onOpenMenu={onOpenTrackMenu}
+                  onPrefetch={onPrefetchTrack}
+                  onCancelPrefetch={onCancelPrefetch}
                 />
               ))}
             </div>
@@ -347,6 +359,8 @@ export function HomeView({
               playlist={null}
               onPlay={onPlayTrack}
               onOpenMenu={onOpenTrackMenu}
+              onPrefetch={onPrefetchTrack}
+              onCancelPrefetch={onCancelPrefetch}
             />
           ))}
         </div>

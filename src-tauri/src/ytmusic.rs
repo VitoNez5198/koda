@@ -431,22 +431,23 @@ fn normalize_browse_id(raw: &str) -> String {
 }
 
 fn parse_two_row_track(renderer: &Value, default_playlist: &str) -> Option<YtmTrack> {
-    let nav = renderer.get("navigationEndpoint");
+    let nav = renderer.get("navigationEndpoint")?;
+    if nav.get("browseEndpoint").is_some() {
+        return None;
+    }
+    if matches!(
+        extract_page_type(nav),
+        Some("MUSIC_PAGE_TYPE_ALBUM")
+            | Some("MUSIC_PAGE_TYPE_PLAYLIST")
+            | Some("MUSIC_PAGE_TYPE_ARTIST")
+    ) {
+        return None;
+    }
+
     let video_id = nav
-        .and_then(|n| n.get("watchEndpoint"))
+        .get("watchEndpoint")
         .and_then(|w| w.get("videoId"))
-        .and_then(|v| v.as_str())
-        .or_else(|| {
-            renderer
-                .get("thumbnailOverlay")
-                .and_then(|o| o.get("musicItemThumbnailOverlayRenderer"))
-                .and_then(|m| m.get("content"))
-                .and_then(|c| c.get("musicPlayButtonRenderer"))
-                .and_then(|p| p.get("playNavigationEndpoint"))
-                .and_then(|n| n.get("watchEndpoint"))
-                .and_then(|w| w.get("videoId"))
-                .and_then(|v| v.as_str())
-        })?
+        .and_then(|v| v.as_str())?
         .to_string();
 
     let title = renderer.get("title").and_then(extract_runs_text)?;
@@ -454,6 +455,16 @@ fn parse_two_row_track(renderer: &Value, default_playlist: &str) -> Option<YtmTr
         .get("subtitle")
         .and_then(extract_runs_text)
         .unwrap_or_else(|| "YouTube Music".to_string());
+
+    let sub_lower = subtitle.trim().to_lowercase();
+    if sub_lower.starts_with("álbum")
+        || sub_lower.starts_with("album")
+        || sub_lower.starts_with("ep ")
+        || sub_lower == "ep"
+        || sub_lower.starts_with("playlist")
+    {
+        return None;
+    }
 
     let segments: Vec<&str> = subtitle
         .split(['•', '·'])
@@ -790,7 +801,10 @@ pub async fn get_ytm_playlist_tracks(
     collect_keyed_objects(&json_val, "musicResponsiveListItemRenderer", &mut list_items);
 
     for item in list_items {
-        if let Some(track) = parse_list_item_track(item, &title) {
+        if let Some(mut track) = parse_list_item_track(item, &title) {
+            if track.thumbnail_url.is_none() {
+                track.thumbnail_url = thumbnail_url.clone();
+            }
             tracks.push(track);
         }
     }
@@ -1304,19 +1318,41 @@ async fn fetch_lrclib_lyrics(title: &str, artist: &str, duration_sec: Option<u64
     let search_q = format!("{cleaned_title} {primary_artist}");
     if let Ok(url) = Url::parse_with_params("https://lrclib.net/api/search", &[("q", search_q.trim())]) {
         if let Ok(resp) = client.get(url).send().await {
-        if resp.status().is_success() {
-            if let Ok(Value::Array(items)) = resp.json::<Value>().await {
-                for item in &items {
-                    if item
-                        .get("syncedLyrics")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|s| !s.trim().is_empty())
-                    {
-                        if let Some(parsed) = parse_lrclib_entry(item) {
-                            return Some(parsed);
+            if resp.status().is_success() {
+                if let Ok(Value::Array(items)) = resp.json::<Value>().await {
+                    let target_dur = duration_sec.unwrap_or(0) as i64;
+                    let mut synced_candidates: Vec<(i64, &Value)> = items
+                        .iter()
+                        .filter(|item| {
+                            item.get("syncedLyrics")
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|s| !s.trim().is_empty())
+                        })
+                        .map(|item| {
+                            let item_dur = item
+                                .get("duration")
+                                .and_then(|d| d.as_f64())
+                                .map(|d| d.round() as i64)
+                                .unwrap_or(target_dur);
+                            let diff = if target_dur > 0 {
+                                (item_dur - target_dur).abs()
+                            } else {
+                                0
+                            };
+                            (diff, item)
+                        })
+                        .collect();
+
+                    synced_candidates.sort_by_key(|(diff, _)| *diff);
+
+                    if let Some((best_diff, best_item)) = synced_candidates.first() {
+                        if target_dur == 0 || *best_diff <= 15 {
+                            if let Some(parsed) = parse_lrclib_entry(best_item) {
+                                return Some(parsed);
+                            }
                         }
                     }
-                }
+
                     for item in &items {
                         if let Some(parsed) = parse_lrclib_entry(item) {
                             return Some(parsed);
