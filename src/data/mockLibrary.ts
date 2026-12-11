@@ -7,6 +7,7 @@ export interface PlaylistItem {
   category: LibraryCategory;
   coverGradient: string;
   pinnedLikes?: boolean;
+  trackIds: string[];
 }
 
 export interface MixCard {
@@ -32,49 +33,68 @@ export interface Track {
   lyrics: LyricLine[];
 }
 
+export function formatPlaylistSubtitle(item: PlaylistItem, count: number): string {
+  if (item.pinnedLikes) {
+    return `Playlist · ${count} ${count === 1 ? "canción" : "canciones"}`;
+  }
+  const label =
+    item.category === "album"
+      ? "Álbum"
+      : item.category === "mix"
+        ? "Mix"
+        : "Playlist";
+  return `${label} · ${count} ${count === 1 ? "tema" : "temas"}`;
+}
+
 export const INITIAL_PLAYLISTS: PlaylistItem[] = [
   {
     id: "likes",
     title: "Tus Me Gusta",
-    subtitle: "Playlist · 248 canciones",
+    subtitle: "Playlist · 1 canción",
     category: "playlist",
     coverGradient: "linear-gradient(135deg, #ff4c84 0%, #9b1d52 100%)",
     pinnedLikes: true,
+    trackIds: ["nightcall"],
   },
   {
     id: "midnight-drive",
     title: "Midnight Drive",
-    subtitle: "Playlist · 34 temas",
+    subtitle: "Playlist · 3 temas",
     category: "playlist",
     coverGradient: "linear-gradient(135deg, #2b1e4a 0%, #ff4c84 100%)",
+    trackIds: ["nightcall", "resonance", "midnight-city"],
   },
   {
     id: "neon-tokyo",
     title: "Neon Tokyo Lo-Fi",
-    subtitle: "Playlist · 52 temas",
+    subtitle: "Playlist · 2 temas",
     category: "playlist",
     coverGradient: "linear-gradient(135deg, #1b3a5c 0%, #7a5afd 100%)",
+    trackIds: ["aruarian-dance", "resonance"],
   },
   {
     id: "deep-focus",
     title: "Deep Focus Glass",
-    subtitle: "Mix · YouTube Music",
+    subtitle: "Mix · 2 temas",
     category: "mix",
     coverGradient: "linear-gradient(135deg, #182e3c 0%, #22c7e8 100%)",
+    trackIds: ["resonance", "aruarian-dance"],
   },
   {
     id: "sesiones-acusticas",
     title: "Sesiones Acústicas",
-    subtitle: "Álbum · 12 temas",
+    subtitle: "Álbum · 1 tema",
     category: "album",
     coverGradient: "linear-gradient(135deg, #3c261c 0%, #f59e0b 100%)",
+    trackIds: ["brillas"],
   },
   {
     id: "indie-latino",
     title: "Indie Latino 2026",
-    subtitle: "Playlist · 41 temas",
+    subtitle: "Playlist · 2 temas",
     category: "playlist",
     coverGradient: "linear-gradient(135deg, #1d352d 0%, #16c47f 100%)",
+    trackIds: ["brillas", "midnight-city"],
   },
 ];
 
@@ -82,16 +102,18 @@ export const QUICK_ACCESS: PlaylistItem[] = [
   {
     id: "midnight-drive",
     title: "Midnight Drive",
-    subtitle: "Synthwave · 34 temas",
+    subtitle: "Synthwave · 3 temas",
     category: "playlist",
     coverGradient: "linear-gradient(135deg, #2b1e4a 0%, #ff4c84 100%)",
+    trackIds: ["nightcall", "resonance", "midnight-city"],
   },
   {
     id: "neon-tokyo",
     title: "Neon Tokyo Lo-Fi",
-    subtitle: "Chill · 52 temas",
+    subtitle: "Chill · 2 temas",
     category: "playlist",
     coverGradient: "linear-gradient(135deg, #1b3a5c 0%, #7a5afd 100%)",
+    trackIds: ["aruarian-dance", "resonance"],
   },
   {
     id: "deep-focus",
@@ -99,13 +121,15 @@ export const QUICK_ACCESS: PlaylistItem[] = [
     subtitle: "Electrónica ambiental",
     category: "mix",
     coverGradient: "linear-gradient(135deg, #182e3c 0%, #22c7e8 100%)",
+    trackIds: ["resonance", "aruarian-dance"],
   },
   {
     id: "indie-latino",
     title: "Indie Latino 2026",
-    subtitle: "Novedades · 41 temas",
+    subtitle: "Novedades · 2 temas",
     category: "playlist",
     coverGradient: "linear-gradient(135deg, #1d352d 0%, #16c47f 100%)",
+    trackIds: ["brillas", "midnight-city"],
   },
 ];
 

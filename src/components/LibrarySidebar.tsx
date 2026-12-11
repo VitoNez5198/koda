@@ -1,5 +1,9 @@
 import plusIcon from "../assets/icons/plus.svg";
-import { LibraryCategory, PlaylistItem } from "../data/mockLibrary";
+import {
+  LibraryCategory,
+  PlaylistItem,
+  formatPlaylistSubtitle,
+} from "../data/mockLibrary";
 
 export type LibraryFilter = "all" | "playlist" | "album";
 
@@ -7,8 +11,9 @@ interface LibrarySidebarProps {
   items: PlaylistItem[];
   filter: LibraryFilter;
   onFilterChange: (filter: LibraryFilter) => void;
-  selectedId: string;
+  selectedId: string | null;
   playingPlaylistName: string;
+  likedCount: number;
   onSelectPlaylist: (item: PlaylistItem) => void;
   onCreatePlaylist: () => void;
 }
@@ -25,6 +30,7 @@ export function LibrarySidebar({
   onFilterChange,
   selectedId,
   playingPlaylistName,
+  likedCount,
   onSelectPlaylist,
   onCreatePlaylist,
 }: LibrarySidebarProps) {
@@ -69,6 +75,7 @@ export function LibrarySidebar({
         {visibleItems.map((item) => {
           const isSelected = item.id === selectedId;
           const isPlaying = item.title === playingPlaylistName;
+          const count = item.pinnedLikes ? likedCount : item.trackIds.length;
 
           return (
             <button
@@ -95,7 +102,7 @@ export function LibrarySidebar({
                 <span className={`library-name ${isPlaying ? "library-name--playing" : ""}`}>
                   {item.title}
                 </span>
-                <span className="library-sub">{item.subtitle}</span>
+                <span className="library-sub">{formatPlaylistSubtitle(item, count)}</span>
               </div>
             </button>
           );

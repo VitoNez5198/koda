@@ -8,6 +8,7 @@ interface NowPlayingPanelProps {
   onToggleLike: () => void;
   queue: Track[];
   onSelectTrack: (track: Track) => void;
+  onOpenQueueTrackMenu: (event: React.MouseEvent, track: Track) => void;
 }
 
 export function NowPlayingPanel({
@@ -17,6 +18,7 @@ export function NowPlayingPanel({
   onToggleLike,
   queue,
   onSelectTrack,
+  onOpenQueueTrackMenu,
 }: NowPlayingPanelProps) {
   const [activeTab, setActiveTab] = useState<"lyrics" | "queue">("lyrics");
 
@@ -110,14 +112,26 @@ export function NowPlayingPanel({
         ) : (
           <>
             <div className="queue-list scroller">
-              {queue.map((track) => {
+              {queue.map((track, idx) => {
                 const isCurrent = track.id === currentTrack.id;
                 return (
-                  <button
-                    key={track.id}
-                    type="button"
+                  <div
+                    key={`${track.id}-${idx}`}
+                    role="button"
+                    tabIndex={0}
                     className={`queue-item ${isCurrent ? "queue-item--active" : ""}`}
                     onClick={() => onSelectTrack(track)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelectTrack(track);
+                      }
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenQueueTrackMenu(e, track);
+                    }}
                   >
                     <div
                       className="queue-item__cover"
@@ -127,14 +141,32 @@ export function NowPlayingPanel({
                       <div className="queue-item__title">{track.title}</div>
                       <div className="queue-item__artist">{track.artist}</div>
                     </div>
-                    <span className="track-row__duration">
-                      {formatTime(track.durationSec)}
-                    </span>
-                  </button>
+                    <div className="track-row__actions">
+                      <span className="track-row__duration">
+                        {formatTime(track.durationSec)}
+                      </span>
+                      <button
+                        type="button"
+                        className="track-more-btn"
+                        aria-label={`Opciones para ${track.title}`}
+                        title="Más opciones"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenQueueTrackMenu(e, track);
+                        }}
+                      >
+                        <span className="material-symbol" style={{ fontSize: 16 }}>
+                          more_horiz
+                        </span>
+                      </button>
+                    </div>
+                  </div>
                 );
               })}
             </div>
-            <div className="lyrics-footer">{queue.length} pistas en la cola</div>
+            <div className="lyrics-footer">
+              {queue.length} {queue.length === 1 ? "pista" : "pistas"} en la cola
+            </div>
           </>
         )}
       </div>

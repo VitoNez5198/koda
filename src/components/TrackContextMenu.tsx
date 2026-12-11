@@ -1,0 +1,305 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { PlaylistItem, Track } from "../data/mockLibrary";
+
+interface TrackContextMenuProps {
+  track: Track;
+  position: { x: number; y: number };
+  isLiked: boolean;
+  playlists: PlaylistItem[];
+  currentPlaylist?: PlaylistItem | null;
+  inQueueContext?: boolean;
+  onClose: () => void;
+  onPlayNow: (track: Track) => void;
+  onPlayNext: (track: Track) => void;
+  onAddToQueue: (track: Track) => void;
+  onToggleLike: (track: Track) => void;
+  onToggleTrackInPlaylist: (track: Track, playlistId: string) => void;
+  onCreatePlaylistWithTrack: (track: Track) => void;
+  onRemoveFromCurrentPlaylist?: (track: Track, playlistId: string) => void;
+  onRemoveFromQueue?: (track: Track) => void;
+  onCopyTrackInfo: (track: Track) => void;
+}
+
+export function TrackContextMenu({
+  track,
+  position,
+  isLiked,
+  playlists,
+  currentPlaylist,
+  inQueueContext = false,
+  onClose,
+  onPlayNow,
+  onPlayNext,
+  onAddToQueue,
+  onToggleLike,
+  onToggleTrackInPlaylist,
+  onCreatePlaylistWithTrack,
+  onRemoveFromCurrentPlaylist,
+  onRemoveFromQueue,
+  onCopyTrackInfo,
+}: TrackContextMenuProps) {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [coords, setCoords] = useState(position);
+  const [playlistMenuOpen, setPlaylistMenuOpen] = useState(false);
+  const [submenuSide, setSubmenuSide] = useState<"right" | "left">("right");
+
+  const editablePlaylists = playlists.filter((p) => !p.pinnedLikes);
+  const canRemoveFromCurrent =
+    Boolean(currentPlaylist) &&
+    !currentPlaylist?.pinnedLikes &&
+    Boolean(currentPlaylist?.trackIds.includes(track.id)) &&
+    Boolean(onRemoveFromCurrentPlaylist);
+
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+
+    const rect = el.getBoundingClientRect();
+    const margin = 12;
+    const clampedX = Math.min(
+      Math.max(margin, position.x),
+      Math.max(margin, window.innerWidth - rect.width - margin),
+    );
+    const clampedY = Math.min(
+      Math.max(margin, position.y),
+      Math.max(margin, window.innerHeight - rect.height - margin),
+    );
+
+    setCoords({ x: clampedX, y: clampedY });
+    setSubmenuSide(
+      clampedX + rect.width + 232 <= window.innerWidth - margin ? "right" : "left",
+    );
+  }, [position, canRemoveFromCurrent, inQueueContext]);
+
+  useEffect(() => {
+    const handleMouseDown = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        onClose();
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+
+    const handleDismiss = () => onClose();
+
+    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("scroll", handleDismiss, true);
+    window.addEventListener("resize", handleDismiss);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("scroll", handleDismiss, true);
+      window.removeEventListener("resize", handleDismiss);
+    };
+  }, [onClose]);
+
+  const runAndClose = (fn: () => void) => {
+    fn();
+    onClose();
+  };
+
+  return (
+    <div
+      ref={menuRef}
+      className="context-menu"
+      style={{ left: coords.x, top: coords.y }}
+      role="menu"
+      aria-label={`Opciones para ${track.title}`}
+    >
+      <div className="context-menu__head">
+        <div
+          className="context-menu__cover"
+          style={{ background: track.coverGradient }}
+          aria-hidden="true"
+        />
+        <div className="context-menu__meta">
+          <div className="context-menu__title">{track.title}</div>
+          <div className="context-menu__artist">{track.artist}</div>
+        </div>
+      </div>
+
+      <div className="context-menu__divider" />
+
+      <button
+        type="button"
+        role="menuitem"
+        className="menu-item"
+        onClick={() => runAndClose(() => onPlayNow(track))}
+      >
+        <span className="material-symbol" style={{ fontSize: 18 }}>
+          play_arrow
+        </span>
+        <span>Reproducir ahora</span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        className="menu-item"
+        onClick={() => runAndClose(() => onPlayNext(track))}
+      >
+        <span className="material-symbol" style={{ fontSize: 18 }}>
+          playlist_play
+        </span>
+        <span>Reproducir a continuación</span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        className="menu-item"
+        onClick={() => runAndClose(() => onAddToQueue(track))}
+      >
+        <span className="material-symbol" style={{ fontSize: 18 }}>
+          queue_music
+        </span>
+        <span>Añadir a la cola</span>
+      </button>
+
+      <div className="context-menu__divider" />
+
+      <button
+        type="button"
+        role="menuitem"
+        className={`menu-item ${isLiked ? "menu-item--accent" : ""}`}
+        onClick={() => runAndClose(() => onToggleLike(track))}
+      >
+        <span
+          className={`material-symbol ${isLiked ? "material-symbol--filled" : ""}`}
+          style={{ fontSize: 18 }}
+        >
+          favorite
+        </span>
+        <span>{isLiked ? "Quitar de Me gusta" : "Agregar a Me gusta"}</span>
+      </button>
+
+      <div
+        className="context-submenu-wrap"
+        onMouseEnter={() => setPlaylistMenuOpen(true)}
+        onMouseLeave={() => setPlaylistMenuOpen(false)}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          aria-haspopup="menu"
+          aria-expanded={playlistMenuOpen}
+          className={`menu-item menu-item--between ${
+            playlistMenuOpen ? "menu-item--hover" : ""
+          }`}
+          onClick={() => setPlaylistMenuOpen((prev) => !prev)}
+        >
+          <span className="menu-item__lead">
+            <span className="material-symbol" style={{ fontSize: 18 }}>
+              playlist_add
+            </span>
+            <span>Agregar a playlist</span>
+          </span>
+          <span className="material-symbol" style={{ fontSize: 18 }}>
+            chevron_right
+          </span>
+        </button>
+
+        {playlistMenuOpen && (
+          <div
+            className={`context-submenu context-submenu--${submenuSide}`}
+            role="menu"
+            aria-label="Seleccionar playlist"
+          >
+            <div className="context-submenu__list scroller">
+              {editablePlaylists.map((playlist) => {
+                const included = playlist.trackIds.includes(track.id);
+                return (
+                  <button
+                    key={playlist.id}
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={included}
+                    className="menu-item menu-item--between"
+                    onClick={() =>
+                      runAndClose(() => onToggleTrackInPlaylist(track, playlist.id))
+                    }
+                  >
+                    <span className="context-submenu__name">{playlist.title}</span>
+                    {included && (
+                      <span
+                        className="material-symbol menu-item--accent"
+                        style={{ fontSize: 17 }}
+                      >
+                        check
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="context-menu__divider" />
+
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              onClick={() => runAndClose(() => onCreatePlaylistWithTrack(track))}
+            >
+              <span className="material-symbol" style={{ fontSize: 18 }}>
+                add
+              </span>
+              <span>Nueva playlist con esta pista</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {canRemoveFromCurrent && currentPlaylist && onRemoveFromCurrentPlaylist && (
+        <button
+          type="button"
+          role="menuitem"
+          className="menu-item menu-item--danger"
+          onClick={() =>
+            runAndClose(() => onRemoveFromCurrentPlaylist(track, currentPlaylist.id))
+          }
+        >
+          <span className="material-symbol" style={{ fontSize: 18 }}>
+            playlist_remove
+          </span>
+          <span className="menu-item__truncate">
+            Quitar de &ldquo;{currentPlaylist.title}&rdquo;
+          </span>
+        </button>
+      )}
+
+      {inQueueContext && onRemoveFromQueue && (
+        <button
+          type="button"
+          role="menuitem"
+          className="menu-item menu-item--danger"
+          onClick={() => runAndClose(() => onRemoveFromQueue(track))}
+        >
+          <span className="material-symbol" style={{ fontSize: 18 }}>
+            remove_from_queue
+          </span>
+          <span>Quitar de la cola</span>
+        </button>
+      )}
+
+      <div className="context-menu__divider" />
+
+      <button
+        type="button"
+        role="menuitem"
+        className="menu-item"
+        onClick={() => runAndClose(() => onCopyTrackInfo(track))}
+      >
+        <span className="material-symbol" style={{ fontSize: 18 }}>
+          content_copy
+        </span>
+        <span>Copiar título y artista</span>
+      </button>
+    </div>
+  );
+}
