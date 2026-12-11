@@ -1,0 +1,215 @@
+export type LibraryCategory = "playlist" | "album" | "mix";
+
+export interface PlaylistItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  category: LibraryCategory;
+  coverGradient: string;
+  pinnedLikes?: boolean;
+}
+
+export interface MixCard {
+  id: string;
+  title: string;
+  subtitle: string;
+  coverGradient: string;
+}
+
+export interface LyricLine {
+  timeSec: number;
+  text: string;
+}
+
+export interface Track {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  durationSec: number;
+  coverGradient: string;
+  playlistName: string;
+  lyrics: LyricLine[];
+}
+
+export const INITIAL_PLAYLISTS: PlaylistItem[] = [
+  {
+    id: "likes",
+    title: "Tus Me Gusta",
+    subtitle: "Playlist · 248 canciones",
+    category: "playlist",
+    coverGradient: "linear-gradient(135deg, #ff4c84 0%, #9b1d52 100%)",
+    pinnedLikes: true,
+  },
+  {
+    id: "midnight-drive",
+    title: "Midnight Drive",
+    subtitle: "Playlist · 34 temas",
+    category: "playlist",
+    coverGradient: "linear-gradient(135deg, #2b1e4a 0%, #ff4c84 100%)",
+  },
+  {
+    id: "neon-tokyo",
+    title: "Neon Tokyo Lo-Fi",
+    subtitle: "Playlist · 52 temas",
+    category: "playlist",
+    coverGradient: "linear-gradient(135deg, #1b3a5c 0%, #7a5afd 100%)",
+  },
+  {
+    id: "deep-focus",
+    title: "Deep Focus Glass",
+    subtitle: "Mix · YouTube Music",
+    category: "mix",
+    coverGradient: "linear-gradient(135deg, #182e3c 0%, #22c7e8 100%)",
+  },
+  {
+    id: "sesiones-acusticas",
+    title: "Sesiones Acústicas",
+    subtitle: "Álbum · 12 temas",
+    category: "album",
+    coverGradient: "linear-gradient(135deg, #3c261c 0%, #f59e0b 100%)",
+  },
+  {
+    id: "indie-latino",
+    title: "Indie Latino 2026",
+    subtitle: "Playlist · 41 temas",
+    category: "playlist",
+    coverGradient: "linear-gradient(135deg, #1d352d 0%, #16c47f 100%)",
+  },
+];
+
+export const QUICK_ACCESS: PlaylistItem[] = [
+  {
+    id: "midnight-drive",
+    title: "Midnight Drive",
+    subtitle: "Synthwave · 34 temas",
+    category: "playlist",
+    coverGradient: "linear-gradient(135deg, #2b1e4a 0%, #ff4c84 100%)",
+  },
+  {
+    id: "neon-tokyo",
+    title: "Neon Tokyo Lo-Fi",
+    subtitle: "Chill · 52 temas",
+    category: "playlist",
+    coverGradient: "linear-gradient(135deg, #1b3a5c 0%, #7a5afd 100%)",
+  },
+  {
+    id: "deep-focus",
+    title: "Deep Focus Glass",
+    subtitle: "Electrónica ambiental",
+    category: "mix",
+    coverGradient: "linear-gradient(135deg, #182e3c 0%, #22c7e8 100%)",
+  },
+  {
+    id: "indie-latino",
+    title: "Indie Latino 2026",
+    subtitle: "Novedades · 41 temas",
+    category: "playlist",
+    coverGradient: "linear-gradient(135deg, #1d352d 0%, #16c47f 100%)",
+  },
+];
+
+export const TODAY_MIXES: MixCard[] = [
+  {
+    id: "on-repeat",
+    title: "On Repeat",
+    subtitle: "Kavinsky, M83 y más",
+    coverGradient: "linear-gradient(145deg, #1f1938 0%, #ff4c84 115%)",
+  },
+  {
+    id: "supermix-nocturno",
+    title: "Supermix Nocturno",
+    subtitle: "Nujabes, J Dilla, Lofi",
+    coverGradient: "linear-gradient(145deg, #1a243b 0%, #7c5cff 115%)",
+  },
+  {
+    id: "radar-acustico",
+    title: "Radar Acústico",
+    subtitle: "Sesiones en vivo",
+    coverGradient: "linear-gradient(145deg, #2b211a 0%, #f59e0b 115%)",
+  },
+  {
+    id: "enfoque-total",
+    title: "Enfoque Total",
+    subtitle: "Electrónica sin letra",
+    coverGradient: "linear-gradient(145deg, #152b34 0%, #22c7e8 115%)",
+  },
+];
+
+export const INITIAL_TRACKS: Track[] = [
+  {
+    id: "nightcall",
+    title: "Nightcall (2026 Remaster)",
+    artist: "Kavinsky",
+    album: "OutRun",
+    durationSec: 258,
+    coverGradient: "linear-gradient(140deg, #1b1736 0%, #3d1b49 55%, #ff4c84 125%)",
+    playlistName: "Midnight Drive",
+    lyrics: [
+      { timeSec: 0, text: "I'm giving you a night call to tell you how I feel" },
+      { timeSec: 95, text: "We'll go all, all, all night long" },
+      { timeSec: 120, text: "There's something inside you, it's hard to explain" },
+      { timeSec: 148, text: "They're talking about you, boy, but you're still the same" },
+      { timeSec: 185, text: "I'm giving you a night call to tell you how I feel" },
+      { timeSec: 215, text: "I want to drive you through the night, down the hills" },
+    ],
+  },
+  {
+    id: "brillas",
+    title: "Brillas (En Vivo)",
+    artist: "León Larregui",
+    album: "Solstis (En Vivo)",
+    durationSec: 224,
+    coverGradient: "linear-gradient(140deg, #1d2838 0%, #334e68 65%, #f59e0b 130%)",
+    playlistName: "Indie Latino 2026",
+    lyrics: [
+      { timeSec: 0, text: "Brillas y brillas tan lindo" },
+      { timeSec: 45, text: "Y brillamos juntos entre pestañas" },
+      { timeSec: 90, text: "Divina sonrisa, abrazo de luna" },
+      { timeSec: 135, text: "No hay nada más claro bajo las estrellas" },
+    ],
+  },
+  {
+    id: "aruarian-dance",
+    title: "Aruarian Dance",
+    artist: "Nujabes",
+    album: "Samurai Champloo",
+    durationSec: 250,
+    coverGradient: "linear-gradient(140deg, #19263a 0%, #2b4464 60%, #7a5afd 125%)",
+    playlistName: "Neon Tokyo Lo-Fi",
+    lyrics: [
+      { timeSec: 0, text: "Tema instrumental · Nujabes" },
+      { timeSec: 60, text: "Guitarra acústica y percusión lo-fi en bucle" },
+    ],
+  },
+  {
+    id: "resonance",
+    title: "Resonance",
+    artist: "HOME",
+    album: "Odyssey",
+    durationSec: 212,
+    coverGradient: "linear-gradient(140deg, #1f1b38 0%, #3d2c6b 60%, #22c7e8 125%)",
+    playlistName: "Midnight Drive",
+    lyrics: [{ timeSec: 0, text: "Tema instrumental · Synthwave" }],
+  },
+  {
+    id: "midnight-city",
+    title: "Midnight City",
+    artist: "M83",
+    album: "Hurry Up, We're Dreaming",
+    durationSec: 243,
+    coverGradient: "linear-gradient(140deg, #182038 0%, #334470 60%, #e843c8 125%)",
+    playlistName: "On Repeat",
+    lyrics: [
+      { timeSec: 0, text: "Waiting in a car, waiting for a ride in the dark" },
+      { timeSec: 65, text: "The city is my church, it wraps me in the sparkling twilight" },
+    ],
+  },
+];
+
+export function formatTime(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}

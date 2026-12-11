@@ -1,0 +1,64 @@
+:root {
+  color-scheme: dark;
+
+  --bg-base: #10131c;
+  --surface-header: rgba(16, 19, 28, 0.54);
+  --glass-alpha: 0.42;
+  --surface-panel: rgba(20, 24, 34, var(--glass-alpha));
+  --surface-card: rgba(34, 38, 52, var(--glass-alpha));
+  --surface-pill: #272a33;
+  --surface-pill-active: rgba(39, 42, 51, 0.7);
+  --surface-pill-dark: #1c1f29;
+
+  --border-glass: rgba(255, 255, 255, 0.14);
+  --border-card: rgba(255, 255, 255, 0.12);
+  --border-divider: rgba(255, 255, 255, 0.12);
+  --border-row: rgba(50, 52, 62, 0.4);
+  --border-subtle: #32343e;
+
+  --text-primary: #e0e2ef;
+  --text-secondary: #c4c6d3;
+  --status-online: #5de06a;
+
+  --glass-blur: 28px;
+  --glass-card-blur: 18px;
+  --header-blur: 24px;
+
+  --accent: #ff4c84;
+  --accent-secondary: #7a5afd;
+  --accent-soft: color-mix(in oklab, var(--accent) 48%, white);
+  --accent-glow: color-mix(in srgb, var(--accent) 18%, transparent);
+  --accent-glow-secondary: color-mix(in srgb, var(--accent-secondary) 20%, transparent);
+
+  --accent-ink: #510020;
+  --accent-soft-ink: #66002a;
+
+  --scrollbar-thumb: rgba(196, 198, 211, 0.24);
+  --scrollbar-track: transparent;
+
+  --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-ui: "Instrument Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+@supports (color: color(from red xyz x y z)) and (opacity: sign(1)) {
+  :root {
+    --wcag-y-threshold: 0.17913;
+    --y-accent: max(0, sign(var(--wcag-y-threshold) - y));
+    --accent-ink: color(
+      from var(--accent) xyz calc(var(--y-accent) * 0.9505) var(--y-accent)
+        calc(var(--y-accent) * 1.089)
+    );
+    --y-accent-soft: max(0, sign(var(--wcag-y-threshold) - y));
+    --accent-soft-ink: color(
+      from var(--accent-soft) xyz calc(var(--y-accent-soft) * 0.9505)
+        var(--y-accent-soft) calc(var(--y-accent-soft) * 1.089)
+    );
+  }
+}
+
+@supports (color: contrast-color(red)) {
+  :root {
+    --accent-ink: contrast-color(var(--accent));
+    --accent-soft-ink: contrast-color(var(--accent-soft));
+  }
+}
