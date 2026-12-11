@@ -5,7 +5,10 @@ import { Track, formatTime } from "../data/mockLibrary";
 interface PlayerDockProps {
   currentTrack: Track;
   isPlaying: boolean;
+  audioLoading: boolean;
+  qualityLabel: string;
   currentTimeSec: number;
+  durationSec: number;
   volume: number;
   isMuted: boolean;
   shuffle: boolean;
@@ -23,7 +26,10 @@ interface PlayerDockProps {
 export function PlayerDock({
   currentTrack,
   isPlaying,
+  audioLoading,
+  qualityLabel,
   currentTimeSec,
+  durationSec,
   volume,
   isMuted,
   shuffle,
@@ -39,17 +45,16 @@ export function PlayerDock({
 }: PlayerDockProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
 
+  const totalSec = durationSec > 0 ? durationSec : currentTrack.durationSec;
   const progressPct =
-    currentTrack.durationSec > 0
-      ? Math.min(100, Math.max(0, (currentTimeSec / currentTrack.durationSec) * 100))
-      : 0;
+    totalSec > 0 ? Math.min(100, Math.max(0, (currentTimeSec / totalSec) * 100)) : 0;
 
   const displayedVolume = isMuted ? 0 : volume;
 
   const handleBarSeek = (event: React.MouseEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-    onSeek(Math.round(ratio * currentTrack.durationSec));
+    onSeek(Math.round(ratio * totalSec));
   };
 
   const handleVolumeClick = (event: React.MouseEvent<HTMLDivElement>) => {
@@ -76,7 +81,16 @@ export function PlayerDock({
           className="dock-cover"
           style={{ background: currentTrack.coverGradient }}
           aria-hidden="true"
-        />
+        >
+          {currentTrack.thumbnailUrl && (
+            <img
+              src={currentTrack.thumbnailUrl}
+              alt=""
+              className="cover-img"
+              referrerPolicy="no-referrer"
+            />
+          )}
+        </div>
         <div style={{ minWidth: 0 }}>
           <div className="dock-title">{currentTrack.title}</div>
           <div className="dock-artist">{currentTrack.artist}</div>
@@ -114,8 +128,13 @@ export function PlayerDock({
             aria-label={isPlaying ? "Pausar" : "Reproducir"}
             onClick={onTogglePlay}
           >
-            <span className="material-symbol material-symbol--filled" style={{ fontSize: 22 }}>
-              {isPlaying ? "pause" : "play_arrow"}
+            <span
+              className={`material-symbol ${
+                audioLoading ? "spin-icon" : "material-symbol--filled"
+              }`}
+              style={{ fontSize: 22 }}
+            >
+              {audioLoading ? "progress_activity" : isPlaying ? "pause" : "play_arrow"}
             </span>
           </button>
 
@@ -150,21 +169,19 @@ export function PlayerDock({
             role="slider"
             aria-label="Progreso de la canción"
             aria-valuemin={0}
-            aria-valuemax={currentTrack.durationSec}
+            aria-valuemax={totalSec}
             aria-valuenow={currentTimeSec}
             tabIndex={0}
             onClick={handleBarSeek}
           >
             <div className="bar-fill" style={{ width: `${progressPct}%` }} />
           </div>
-          <span className="time-label time-label--end">
-            {formatTime(currentTrack.durationSec)}
-          </span>
+          <span className="time-label time-label--end">{formatTime(totalSec)}</span>
         </div>
       </div>
 
       <div className="dock-right">
-        <span className="quality-badge">256 kbps AAC</span>
+        <span className="quality-badge">{qualityLabel}</span>
 
         <div className="volume-wrap">
           <button

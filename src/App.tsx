@@ -5,6 +5,7 @@ import { HomeView } from "./components/HomeView";
 import { LibraryFilter, LibrarySidebar } from "./components/LibrarySidebar";
 import { NowPlayingPanel } from "./components/NowPlayingPanel";
 import { PlayerDock } from "./components/PlayerDock";
+import { SearchView } from "./components/SearchView";
 import { TopHeader, YtmAccount } from "./components/TopHeader";
 import { TrackContextMenu } from "./components/TrackContextMenu";
 import {
@@ -12,6 +13,8 @@ import {
   INITIAL_TRACKS,
   MixCard,
   PlaylistItem,
+  QUICK_ACCESS,
+  TODAY_MIXES,
   Track,
   formatPlaylistSubtitle,
   getTrackShareUrl,
@@ -23,6 +26,18 @@ import {
   loadTheme,
   saveTheme,
 } from "./data/theme";
+import {
+  SearchFilter,
+  YtmSearchResult,
+  dtoToMixCard,
+  dtoToPlaylistItem,
+  dtoToTrack,
+  getYtmHome,
+  getYtmLibrary,
+  getYtmPlaylistTracks,
+  resolveAudioStream,
+  searchYtm,
+} from "./services/ytmusic";
 
 const GUEST_ACCOUNT: YtmAccount = {
   connected: false,
@@ -43,16 +58,32 @@ export function App() {
   const [theme, setTheme] = useState<ThemeSettings>(() => loadTheme());
   const [account, setAccount] = useState<YtmAccount>(GUEST_ACCOUNT);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [playlists, setPlaylists] = useState<PlaylistItem[]>(INITIAL_PLAYLISTS);
-  const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
-  const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>("all");
-  const [searchQuery, setSearchQuery] = useState<string>("");
 
-  const [allTracks] = useState<Track[]>(INITIAL_TRACKS);
+  const [playlists, setPlaylists] = useState<PlaylistItem[]>(INITIAL_PLAYLISTS);
+  const [homeTracks, setHomeTracks] = useState<Track[]>(INITIAL_TRACKS);
+  const [quickAccess, setQuickAccess] = useState<PlaylistItem[]>(QUICK_ACCESS);
+  const [mixes, setMixes] = useState<MixCard[]>(TODAY_MIXES);
+  const [syncingLibrary, setSyncingLibrary] = useState<boolean>(false);
+
+  const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
+  const [activeBrowseItem, setActiveBrowseItem] = useState<PlaylistItem | null>(null);
+  const [ytmTracksByBrowseId, setYtmTracksByBrowseId] = useState<Record<string, Track[]>>({});
+  const [playlistLoading, setPlaylistLoading] = useState<boolean>(false);
+  const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>("all");
+
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [searchFilter, setSearchFilter] = useState<SearchFilter>("all");
+  const [searchResults, setSearchResults] = useState<YtmSearchResult | null>(null);
+  const [searchLoading, setSearchLoading] = useState<boolean>(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+
   const [queue, setQueue] = useState<Track[]>(INITIAL_TRACKS);
   const [currentTrack, setCurrentTrack] = useState<Track>(INITIAL_TRACKS[0]);
-  const [isPlaying, setIsPlaying] = useState<boolean>(true);
-  const [currentTimeSec, setCurrentTimeSec] = useState<number>(102);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [audioLoading, setAudioLoading] = useState<boolean>(false);
+  const [qualityLabel, setQualityLabel] = useState<string>("256 kbps AAC");
+  const [currentTimeSec, setCurrentTimeSec] = useState<number>(0);
+  const [audioDurationSec, setAudioDurationSec] = useState<number>(0);
   const [volume, setVolume] = useState<number>(75);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [shuffle, setShuffle] = useState<boolean>(false);
@@ -64,6 +95,9 @@ export function App() {
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const playRequestIdRef = useRef<number>(0);
+  const loadedVideoIdRef = useRef<string | null>(null);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -73,7 +107,7 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
       toastTimerRef.current = null;
-    }, 2200);
+    }, 2400);
   }, []);
 
   useEffect(() => {
@@ -89,16 +123,87 @@ export function App() {
     saveTheme(theme);
   }, [theme]);
 
+  const syncAccountData = useCallback(
+    async (notifySuccess: boolean) => {
+      setSyncingLibrary(true);
+      try {
+        const [libRes, homeRes] = await Promise.all([getYtmLibrary(), getYtmHome()]);
+
+        if (libRes.connected) {
+          const remoteItems = [
+            ...libRes.playlists.map(dtoToPlaylistItem),
+            ...libRes.albums.map(dtoToPlaylistItem),
+          ];
+          if (remoteItems.length > 0) {
+            setPlaylists((prev) => {
+              const localOnes = prev.filter((p) => p.id.startsWith("local-"));
+              return [...remoteItems, ...localOnes];
+            });
+          }
+        }
+
+        if (homeRes.quickPicks.length > 0) {
+          const realTracks = homeRes.quickPicks.map(dtoToTrack);
+          setHomeTracks(realTracks);
+          setQueue((prev) => {
+            const wasMockOnly = prev.every((t) => !t.videoId);
+            return wasMockOnly ? realTracks : prev;
+          });
+          setCurrentTrack((prev) => (!prev.videoId ? realTracks[0] : prev));
+        }
+
+        if (homeRes.mixes.length > 0) {
+          const convertedMixes = homeRes.mixes.map(dtoToMixCard);
+          setMixes(convertedMixes.slice(0, 4));
+          const quickCards = homeRes.mixes.slice(0, 4).map(dtoToPlaylistItem);
+          setQuickAccess(quickCards);
+        }
+
+        if (notifySuccess) {
+          showToast("Biblioteca de YouTube Music sincronizada");
+        }
+      } catch (err) {
+        if (notifySuccess) {
+          showToast(
+            typeof err === "string"
+              ? err
+              : "No se pudo sincronizar la biblioteca",
+          );
+        }
+      } finally {
+        setSyncingLibrary(false);
+      }
+    },
+    [showToast],
+  );
+
   useEffect(() => {
     let unlisten: (() => void) | undefined;
 
     invoke<YtmAccount>("get_ytm_account")
-      .then((acc) => setAccount(acc))
+      .then((acc) => {
+        setAccount(acc);
+        if (acc.connected) {
+          void syncAccountData(false);
+        }
+      })
       .catch(() => {});
 
     listen<YtmAccount>("ytm-auth-changed", (event) => {
-      setAccount(event.payload);
+      const next = event.payload;
+      setAccount(next);
       setAuthError(null);
+      if (next.connected) {
+        void syncAccountData(true);
+      } else {
+        setPlaylists(INITIAL_PLAYLISTS);
+        setHomeTracks(INITIAL_TRACKS);
+        setQuickAccess(QUICK_ACCESS);
+        setMixes(TODAY_MIXES);
+        setYtmTracksByBrowseId({});
+        setActivePlaylistId(null);
+        setActiveBrowseItem(null);
+      }
     })
       .then((fn) => {
         unlisten = fn;
@@ -108,7 +213,208 @@ export function App() {
     return () => {
       if (unlisten) unlisten();
     };
-  }, []);
+  }, [syncAccountData]);
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setSearchResults(null);
+      setSearchError(null);
+      setSearchLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSearchLoading(true);
+    setSearchError(null);
+
+    const timer = window.setTimeout(() => {
+      searchYtm(trimmed, searchFilter)
+        .then((res) => {
+          if (!cancelled) {
+            setSearchResults(res);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setSearchError(
+              typeof err === "string"
+                ? err
+                : "No se pudo completar la búsqueda en YouTube Music.",
+            );
+          }
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setSearchLoading(false);
+          }
+        });
+    }, 380);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery, searchFilter]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.volume = isMuted ? 0 : volume / 100;
+  }, [isMuted, volume]);
+
+  const startTrackPlayback = useCallback(
+    async (track: Track) => {
+      const audio = audioRef.current;
+      const reqId = ++playRequestIdRef.current;
+
+      setQueue((prev) =>
+        prev.some((t) => t.id === track.id) ? prev : [track, ...prev],
+      );
+      setCurrentTrack(track);
+      setCurrentTimeSec(0);
+      setAudioDurationSec(track.durationSec);
+
+      if (!track.videoId) {
+        loadedVideoIdRef.current = null;
+        if (audio) {
+          audio.pause();
+          audio.removeAttribute("src");
+          audio.load();
+        }
+        setAudioLoading(false);
+        setIsPlaying(true);
+        return;
+      }
+
+      if (audio) {
+        audio.pause();
+      }
+
+      setAudioLoading(true);
+      setIsPlaying(false);
+
+      try {
+        const stream = await resolveAudioStream(track.videoId, "256");
+        if (playRequestIdRef.current !== reqId) return;
+
+        setQualityLabel(stream.qualityLabel);
+        loadedVideoIdRef.current = track.videoId;
+
+        if (audio) {
+          audio.src = stream.url;
+          audio.volume = isMuted ? 0 : volume / 100;
+          await audio.play();
+        }
+        if (playRequestIdRef.current === reqId) {
+          setIsPlaying(true);
+        }
+      } catch (err) {
+        if (playRequestIdRef.current !== reqId) return;
+        setIsPlaying(false);
+        showToast(
+          typeof err === "string"
+            ? err
+            : "No se pudo reproducir esta pista",
+        );
+      } finally {
+        if (playRequestIdRef.current === reqId) {
+          setAudioLoading(false);
+        }
+      }
+    },
+    [isMuted, showToast, volume],
+  );
+
+  const handleTogglePlay = useCallback(() => {
+    const audio = audioRef.current;
+    if (currentTrack.videoId && audio) {
+      if (loadedVideoIdRef.current === currentTrack.videoId && audio.src) {
+        if (isPlaying) {
+          audio.pause();
+          setIsPlaying(false);
+        } else {
+          void audio.play().then(
+            () => setIsPlaying(true),
+            () => setIsPlaying(false),
+          );
+        }
+        return;
+      }
+      void startTrackPlayback(currentTrack);
+      return;
+    }
+
+    setIsPlaying((prev) => !prev);
+  }, [currentTrack, isPlaying, startTrackPlayback]);
+
+  const handleNext = useCallback(() => {
+    if (queue.length === 0) return;
+    const idx = queue.findIndex((t) => t.id === currentTrack.id);
+    const nextIdx =
+      shuffle && queue.length > 1
+        ? (idx + 2) % queue.length
+        : (idx + 1) % queue.length;
+    void startTrackPlayback(queue[nextIdx]);
+  }, [currentTrack.id, queue, shuffle, startTrackPlayback]);
+
+  const handlePrev = useCallback(() => {
+    if (queue.length === 0) return;
+    if (currentTimeSec > 4) {
+      if (audioRef.current && currentTrack.videoId) {
+        audioRef.current.currentTime = 0;
+      }
+      setCurrentTimeSec(0);
+      return;
+    }
+    const idx = queue.findIndex((t) => t.id === currentTrack.id);
+    const prevIdx = (idx - 1 + queue.length) % queue.length;
+    void startTrackPlayback(queue[prevIdx]);
+  }, [currentTimeSec, currentTrack.id, currentTrack.videoId, queue, startTrackPlayback]);
+
+  const handleSeek = (sec: number) => {
+    setCurrentTimeSec(sec);
+    if (audioRef.current && currentTrack.videoId && Number.isFinite(sec)) {
+      audioRef.current.currentTime = sec;
+    }
+  };
+
+  useEffect(() => {
+    if (currentTrack.videoId || !isPlaying) return;
+    const timer = window.setInterval(() => {
+      setCurrentTimeSec((prev) => {
+        if (prev + 1 >= currentTrack.durationSec) {
+          if (repeat) return 0;
+          handleNext();
+          return 0;
+        }
+        return prev + 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [currentTrack.durationSec, currentTrack.videoId, handleNext, isPlaying, repeat]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput =
+        target?.tagName === "INPUT" || target?.tagName === "TEXTAREA";
+
+      if (e.ctrlKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+
+      if (e.code === "Space" && !isInput) {
+        e.preventDefault();
+        handleTogglePlay();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleTogglePlay]);
 
   const handleLoginGoogle = async (forceChooseAccount: boolean) => {
     setAuthError(null);
@@ -129,70 +435,6 @@ export function App() {
     }
   };
 
-  const handleNext = useCallback(() => {
-    if (queue.length === 0) return;
-    const idx = queue.findIndex((t) => t.id === currentTrack.id);
-    if (shuffle && queue.length > 1) {
-      const nextIdx = (idx + 2) % queue.length;
-      setCurrentTrack(queue[nextIdx]);
-    } else {
-      const nextIdx = (idx + 1) % queue.length;
-      setCurrentTrack(queue[nextIdx]);
-    }
-    setCurrentTimeSec(0);
-    setIsPlaying(true);
-  }, [currentTrack.id, queue, shuffle]);
-
-  const handlePrev = useCallback(() => {
-    if (queue.length === 0) return;
-    if (currentTimeSec > 4) {
-      setCurrentTimeSec(0);
-      return;
-    }
-    const idx = queue.findIndex((t) => t.id === currentTrack.id);
-    const prevIdx = (idx - 1 + queue.length) % queue.length;
-    setCurrentTrack(queue[prevIdx]);
-    setCurrentTimeSec(0);
-    setIsPlaying(true);
-  }, [currentTimeSec, currentTrack.id, queue]);
-
-  useEffect(() => {
-    if (!isPlaying) return;
-    const timer = window.setInterval(() => {
-      setCurrentTimeSec((prev) => {
-        if (prev + 1 >= currentTrack.durationSec) {
-          if (repeat) return 0;
-          handleNext();
-          return 0;
-        }
-        return prev + 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [currentTrack.durationSec, handleNext, isPlaying, repeat]);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const isInput =
-        target?.tagName === "INPUT" || target?.tagName === "TEXTAREA";
-
-      if (e.ctrlKey && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-        return;
-      }
-
-      if (e.code === "Space" && !isInput) {
-        e.preventDefault();
-        setIsPlaying((prev) => !prev);
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
   const handleSelectPreset = (presetId: string) => {
     const preset = ACCENT_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
@@ -212,30 +454,80 @@ export function App() {
     }));
   };
 
-  const handlePlayTrack = (track: Track) => {
-    setQueue((prev) =>
-      prev.some((t) => t.id === track.id) ? prev : [track, ...prev],
-    );
-    setCurrentTrack(track);
-    setCurrentTimeSec(0);
-    setIsPlaying(true);
+  const openPlaylistOrBrowseItem = async (item: PlaylistItem, autoPlay = false) => {
+    setSearchQuery("");
+    const existsInSidebar = playlists.some((p) => p.id === item.id);
+    if (existsInSidebar) {
+      setActivePlaylistId(item.id);
+      setActiveBrowseItem(null);
+    } else {
+      setActivePlaylistId(null);
+      setActiveBrowseItem(item);
+    }
+
+    if (!item.browseId) return;
+
+    const cached = ytmTracksByBrowseId[item.browseId];
+    if (cached) {
+      if (autoPlay && cached[0]) {
+        setQueue(cached);
+        void startTrackPlayback(cached[0]);
+      }
+      return;
+    }
+
+    setPlaylistLoading(true);
+    try {
+      const detail = await getYtmPlaylistTracks(item.browseId);
+      const tracks = detail.tracks.map(dtoToTrack);
+      setYtmTracksByBrowseId((prev) => ({
+        ...prev,
+        [item.browseId!]: tracks,
+      }));
+      if (autoPlay && tracks[0]) {
+        setQueue(tracks);
+        void startTrackPlayback(tracks[0]);
+      }
+    } catch (err) {
+      showToast(
+        typeof err === "string" ? err : "No se pudieron cargar las canciones",
+      );
+    } finally {
+      setPlaylistLoading(false);
+    }
   };
 
   const handlePlayMix = (mix?: MixCard) => {
     if (!mix) {
-      handlePlayTrack(allTracks[0]);
+      if (homeTracks[0]) {
+        setQueue(homeTracks);
+        void startTrackPlayback(homeTracks[0]);
+      }
       return;
     }
-    const found =
-      allTracks.find((t) => t.playlistName.toLowerCase() === mix.title.toLowerCase()) ??
-      allTracks[1] ??
-      allTracks[0];
-    handlePlayTrack(found);
-  };
 
-  const handleSelectPlaylist = (item: PlaylistItem) => {
-    setActivePlaylistId(item.id);
-    setSearchQuery("");
+    if (mix.browseId) {
+      void openPlaylistOrBrowseItem(
+        {
+          id: mix.id,
+          browseId: mix.browseId,
+          title: mix.title,
+          subtitle: mix.subtitle,
+          category: "mix",
+          coverGradient: mix.coverGradient,
+          thumbnailUrl: mix.thumbnailUrl,
+          trackIds: [],
+        },
+        true,
+      );
+      return;
+    }
+
+    const found =
+      homeTracks.find((t) => t.playlistName.toLowerCase() === mix.title.toLowerCase()) ??
+      homeTracks[1] ??
+      homeTracks[0];
+    if (found) void startTrackPlayback(found);
   };
 
   const handleCreatePlaylist = () => {
@@ -249,6 +541,7 @@ export function App() {
       trackIds: [],
     };
     setPlaylists((prev) => [...prev, nextItem]);
+    setActiveBrowseItem(null);
     setActivePlaylistId(nextItem.id);
     showToast(`Creada "${nextItem.title}"`);
   };
@@ -291,8 +584,7 @@ export function App() {
     }
     setQueue(nextQueue);
     if (currentTrack.id === track.id) {
-      setCurrentTrack(nextQueue[0]);
-      setCurrentTimeSec(0);
+      void startTrackPlayback(nextQueue[0]);
     }
     showToast("Quitada de la cola");
   };
@@ -329,9 +621,14 @@ export function App() {
       subtitle: "Playlist · 1 tema",
       category: "playlist",
       coverGradient: track.coverGradient,
+      thumbnailUrl: track.thumbnailUrl,
       trackIds: [track.id],
     };
     setPlaylists((prev) => [...prev, nextItem]);
+    setYtmTracksByBrowseId((prev) => ({
+      ...prev,
+      [nextItem.id]: [track],
+    }));
     showToast(`Agregada a ${nextItem.title}`);
   };
 
@@ -368,35 +665,73 @@ export function App() {
     });
   };
 
-  const selectedPlaylist = useMemo(
-    () => playlists.find((p) => p.id === activePlaylistId) ?? null,
-    [activePlaylistId, playlists],
-  );
+  const selectedPlaylist = useMemo(() => {
+    if (activeBrowseItem) return activeBrowseItem;
+    return playlists.find((p) => p.id === activePlaylistId) ?? null;
+  }, [activeBrowseItem, activePlaylistId, playlists]);
 
   const playlistTracks = useMemo(() => {
     if (!selectedPlaylist) return [];
+    if (selectedPlaylist.browseId) {
+      return ytmTracksByBrowseId[selectedPlaylist.browseId] ?? [];
+    }
     const ids = selectedPlaylist.pinnedLikes ? likedIds : selectedPlaylist.trackIds;
+    const pool = [...homeTracks, ...queue];
     return ids
-      .map((id) => allTracks.find((t) => t.id === id))
+      .map((id) => pool.find((t) => t.id === id))
       .filter((t): t is Track => Boolean(t));
-  }, [allTracks, likedIds, selectedPlaylist]);
+  }, [homeTracks, likedIds, queue, selectedPlaylist, ytmTracksByBrowseId]);
 
-  const filteredTracks = searchQuery.trim()
-    ? allTracks.filter(
-        (t) =>
-          t.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          t.artist.toLowerCase().includes(searchQuery.toLowerCase()),
-      )
-    : allTracks;
+  const isSearching = searchQuery.trim().length > 0;
+  const canGoBack = isSearching || selectedPlaylist !== null;
 
   return (
     <div className="app-shell">
+      <audio
+        ref={audioRef}
+        preload="auto"
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) {
+            setAudioDurationSec(Math.round(d));
+          }
+        }}
+        onTimeUpdate={(e) => {
+          setCurrentTimeSec(Math.floor(e.currentTarget.currentTime));
+        }}
+        onPlay={() => setIsPlaying(true)}
+        onPause={() => setIsPlaying(false)}
+        onEnded={() => {
+          if (repeat && queue.length === 1 && audioRef.current) {
+            audioRef.current.currentTime = 0;
+            void audioRef.current.play();
+            return;
+          }
+          handleNext();
+        }}
+        onError={() => {
+          if (currentTrack.videoId) {
+            setAudioLoading(false);
+            setIsPlaying(false);
+            showToast("El stream de audio expiró o no está disponible");
+          }
+        }}
+      />
+
       <div className="backdrop-layer" aria-hidden="true">
         <div
           className="backdrop-artwork"
-          style={{
-            background: theme.dynamicBackdrop ? currentTrack.coverGradient : "none",
-          }}
+          style={
+            theme.dynamicBackdrop
+              ? currentTrack.thumbnailUrl
+                ? {
+                    backgroundImage: `url("${currentTrack.thumbnailUrl}")`,
+                    backgroundSize: "cover",
+                    backgroundPosition: "center",
+                  }
+                : { background: currentTrack.coverGradient }
+              : { background: "none" }
+          }
         />
         <div className="backdrop-gradient" />
       </div>
@@ -405,16 +740,27 @@ export function App() {
         searchQuery={searchQuery}
         onSearchChange={(val) => {
           setSearchQuery(val);
-          if (val.trim()) setActivePlaylistId(null);
+          if (val.trim()) {
+            setActivePlaylistId(null);
+            setActiveBrowseItem(null);
+          }
         }}
         searchInputRef={searchInputRef}
         onGoHome={() => {
           setSearchQuery("");
           setActivePlaylistId(null);
+          setActiveBrowseItem(null);
         }}
-        canGoBack={activePlaylistId !== null}
+        canGoBack={canGoBack}
         canGoForward={false}
-        onBack={() => setActivePlaylistId(null)}
+        onBack={() => {
+          if (isSearching) {
+            setSearchQuery("");
+          } else {
+            setActivePlaylistId(null);
+            setActiveBrowseItem(null);
+          }
+        }}
         onForward={() => {}}
         theme={theme}
         onSelectPreset={handleSelectPreset}
@@ -433,22 +779,50 @@ export function App() {
           selectedId={activePlaylistId}
           playingPlaylistName={currentTrack.playlistName}
           likedCount={likedIds.length}
-          onSelectPlaylist={handleSelectPlaylist}
+          connected={account.connected}
+          syncing={syncingLibrary}
+          onSyncLibrary={() => void syncAccountData(true)}
+          onSelectPlaylist={(item) => void openPlaylistOrBrowseItem(item, false)}
           onCreatePlaylist={handleCreatePlaylist}
         />
 
-        <HomeView
-          tracks={filteredTracks}
-          currentTrackId={currentTrack.id}
-          selectedPlaylist={selectedPlaylist}
-          playlistTracks={playlistTracks}
-          likedCount={likedIds.length}
-          onBackToHome={() => setActivePlaylistId(null)}
-          onPlayTrack={handlePlayTrack}
-          onPlayMix={handlePlayMix}
-          onSelectQuickItem={handleSelectPlaylist}
-          onOpenTrackMenu={(e, track, playlist) => openTrackMenu(e, track, playlist, false)}
-        />
+        {isSearching ? (
+          <SearchView
+            query={searchQuery}
+            filter={searchFilter}
+            onFilterChange={setSearchFilter}
+            results={searchResults}
+            loading={searchLoading}
+            error={searchError}
+            currentTrackId={currentTrack.id}
+            onPlayTrack={(track) => void startTrackPlayback(track)}
+            onOpenBrowseItem={(item) => void openPlaylistOrBrowseItem(item, false)}
+            onOpenTrackMenu={(e, track) => openTrackMenu(e, track, null, false)}
+          />
+        ) : (
+          <HomeView
+            tracks={homeTracks}
+            quickAccess={quickAccess}
+            mixes={mixes}
+            currentTrackId={currentTrack.id}
+            selectedPlaylist={selectedPlaylist}
+            playlistTracks={playlistTracks}
+            playlistLoading={playlistLoading}
+            likedCount={likedIds.length}
+            connected={account.connected}
+            onConnectAccount={() => void handleLoginGoogle(false)}
+            onBackToHome={() => {
+              setActivePlaylistId(null);
+              setActiveBrowseItem(null);
+            }}
+            onPlayTrack={(track) => void startTrackPlayback(track)}
+            onPlayMix={handlePlayMix}
+            onSelectQuickItem={(item) => void openPlaylistOrBrowseItem(item, false)}
+            onOpenTrackMenu={(e, track, playlist) =>
+              openTrackMenu(e, track, playlist, false)
+            }
+          />
+        )}
 
         <NowPlayingPanel
           currentTrack={currentTrack}
@@ -456,7 +830,7 @@ export function App() {
           isLiked={likedIds.includes(currentTrack.id)}
           onToggleLike={() => handleToggleLike(currentTrack)}
           queue={queue}
-          onSelectTrack={handlePlayTrack}
+          onSelectTrack={(track) => void startTrackPlayback(track)}
           onOpenQueueTrackMenu={(e, track) => openTrackMenu(e, track, null, true)}
         />
       </div>
@@ -464,15 +838,18 @@ export function App() {
       <PlayerDock
         currentTrack={currentTrack}
         isPlaying={isPlaying}
+        audioLoading={audioLoading}
+        qualityLabel={qualityLabel}
         currentTimeSec={currentTimeSec}
+        durationSec={audioDurationSec}
         volume={volume}
         isMuted={isMuted}
         shuffle={shuffle}
         repeat={repeat}
-        onTogglePlay={() => setIsPlaying((prev) => !prev)}
+        onTogglePlay={handleTogglePlay}
         onPrev={handlePrev}
         onNext={handleNext}
-        onSeek={setCurrentTimeSec}
+        onSeek={handleSeek}
         onVolumeChange={(val) => {
           setVolume(val);
           if (val > 0 && isMuted) setIsMuted(false);
@@ -491,7 +868,7 @@ export function App() {
           currentPlaylist={contextMenu.playlist}
           inQueueContext={contextMenu.inQueue}
           onClose={() => setContextMenu(null)}
-          onPlayNow={handlePlayTrack}
+          onPlayNow={(track) => void startTrackPlayback(track)}
           onPlayNext={handlePlayNext}
           onAddToQueue={handleAddToQueue}
           onToggleLike={handleToggleLike}

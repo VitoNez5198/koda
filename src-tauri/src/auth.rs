@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,8 +11,9 @@ use tauri::webview::{Cookie, PageLoadEvent, WebviewWindowBuilder};
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl};
 
 const LOGIN_WINDOW_LABEL: &str = "ytm-login";
-const YTM_ORIGIN: &str = "https://music.youtube.com";
-const EDGE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 Edg/134.0.0.0";
+pub const YTM_ORIGIN: &str = "https://music.youtube.com";
+pub const YTM_CLIENT_VERSION: &str = "1.20260101.01.00";
+pub const EDGE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 Edg/134.0.0.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,10 +36,10 @@ impl Default for YtmAccount {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredSession {
-    cookie_header: String,
-    sapisid: String,
-    account: YtmAccount,
+pub struct StoredSession {
+    pub cookie_header: String,
+    pub sapisid: String,
+    pub account: YtmAccount,
 }
 
 fn session_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -58,7 +60,23 @@ fn cookies_file(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(session_dir(app)?.join("cookies.txt"))
 }
 
-fn generate_sapisidhash(sapisid: &str) -> String {
+pub fn load_session(app: &AppHandle) -> Option<StoredSession> {
+    let path = session_file(app).ok()?;
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<StoredSession>(&raw).ok()
+}
+
+pub fn cookies_path(app: &AppHandle) -> Option<PathBuf> {
+    let path = cookies_file(app).ok()?;
+    let meta = fs::metadata(&path).ok()?;
+    if meta.len() > 0 {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+pub fn generate_sapisidhash(sapisid: &str) -> String {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -151,7 +169,7 @@ async fn fetch_ytm_account(cookie_header: &str, sapisid: &str) -> YtmAccount {
         "context": {
             "client": {
                 "clientName": "WEB_REMIX",
-                "clientVersion": "1.20250101.01.00",
+                "clientVersion": YTM_CLIENT_VERSION,
                 "hl": "es"
             }
         }
@@ -164,6 +182,9 @@ async fn fetch_ytm_account(cookie_header: &str, sapisid: &str) -> YtmAccount {
         .header("Origin", YTM_ORIGIN)
         .header("Referer", format!("{YTM_ORIGIN}/"))
         .header("X-Origin", YTM_ORIGIN)
+        .header("X-Goog-AuthUser", "0")
+        .header("X-Youtube-Client-Name", "67")
+        .header("X-Youtube-Client-Version", YTM_CLIENT_VERSION)
         .header("User-Agent", EDGE_USER_AGENT)
         .json(&body)
         .send()
@@ -210,15 +231,7 @@ async fn fetch_ytm_account(cookie_header: &str, sapisid: &str) -> YtmAccount {
 
 #[tauri::command]
 pub fn get_ytm_account(app: AppHandle) -> YtmAccount {
-    let Ok(path) = session_file(&app) else {
-        return YtmAccount::default();
-    };
-    let Ok(raw) = fs::read_to_string(path) else {
-        return YtmAccount::default();
-    };
-    serde_json::from_str::<StoredSession>(&raw)
-        .map(|s| s.account)
-        .unwrap_or_default()
+    load_session(&app).map(|s| s.account).unwrap_or_default()
 }
 
 #[tauri::command]
@@ -255,16 +268,26 @@ pub fn open_ytm_login(app: AppHandle, force_choose_account: Option<bool>) -> Res
                 return;
             }
 
-            let Ok(ytm_url) = Url::parse(YTM_ORIGIN) else {
-                return;
-            };
-            let Ok(cookies) = window.cookies_for_url(ytm_url) else {
-                return;
-            };
+            let mut cookie_map: HashMap<String, Cookie<'static>> = HashMap::new();
+            for origin in ["https://www.youtube.com", YTM_ORIGIN] {
+                if let Ok(url) = Url::parse(origin) {
+                    if let Ok(list) = window.cookies_for_url(url) {
+                        for cookie in list {
+                            cookie_map.insert(cookie.name().to_string(), cookie);
+                        }
+                    }
+                }
+            }
 
+            let cookies: Vec<Cookie<'static>> = cookie_map.into_values().collect();
             let sapisid = cookies
                 .iter()
-                .find(|c| c.name() == "SAPISID" || c.name() == "__Secure-3PAPISID")
+                .find(|c| {
+                    matches!(
+                        c.name(),
+                        "SAPISID" | "__Secure-3PAPISID" | "__Secure-1PAPISID"
+                    )
+                })
                 .map(|c| c.value().to_string());
 
             let Some(sapisid_value) = sapisid else {

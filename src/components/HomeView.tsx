@@ -2,8 +2,6 @@ import playIcon from "../assets/icons/play.svg";
 import {
   MixCard,
   PlaylistItem,
-  QUICK_ACCESS,
-  TODAY_MIXES,
   Track,
   formatPlaylistSubtitle,
   formatTime,
@@ -11,10 +9,15 @@ import {
 
 interface HomeViewProps {
   tracks: Track[];
+  quickAccess: PlaylistItem[];
+  mixes: MixCard[];
   currentTrackId: string;
   selectedPlaylist: PlaylistItem | null;
   playlistTracks: Track[];
+  playlistLoading: boolean;
   likedCount: number;
+  connected: boolean;
+  onConnectAccount: () => void;
   onBackToHome: () => void;
   onPlayTrack: (track: Track) => void;
   onPlayMix: (mix?: MixCard) => void;
@@ -70,7 +73,16 @@ function TrackListRow({
         <div
           className="track-row__thumb"
           style={{ background: track.coverGradient }}
-        />
+        >
+          {track.thumbnailUrl && (
+            <img
+              src={track.thumbnailUrl}
+              alt=""
+              className="cover-img"
+              referrerPolicy="no-referrer"
+            />
+          )}
+        </div>
         <div className="track-row__info">
           <span className="track-row__title">{track.title}</span>
           <span className="track-row__artist">{track.artist}</span>
@@ -100,10 +112,15 @@ function TrackListRow({
 
 export function HomeView({
   tracks,
+  quickAccess,
+  mixes,
   currentTrackId,
   selectedPlaylist,
   playlistTracks,
+  playlistLoading,
   likedCount,
+  connected,
+  onConnectAccount,
   onBackToHome,
   onPlayTrack,
   onPlayMix,
@@ -111,27 +128,40 @@ export function HomeView({
   onOpenTrackMenu,
 }: HomeViewProps) {
   if (selectedPlaylist) {
-    const count = selectedPlaylist.pinnedLikes ? likedCount : playlistTracks.length;
+    const count = selectedPlaylist.pinnedLikes && !selectedPlaylist.browseId
+      ? likedCount
+      : playlistTracks.length;
     return (
       <main className="glass-pane center-pane scroller">
         <section className="playlist-view-header" aria-label={selectedPlaylist.title}>
           <div
             className={`playlist-view-cover ${
-              selectedPlaylist.pinnedLikes ? "library-thumb--likes" : ""
+              selectedPlaylist.pinnedLikes && !selectedPlaylist.thumbnailUrl
+                ? "library-thumb--likes"
+                : ""
             }`}
             style={
-              selectedPlaylist.pinnedLikes
+              selectedPlaylist.pinnedLikes && !selectedPlaylist.thumbnailUrl
                 ? undefined
                 : { background: selectedPlaylist.coverGradient }
             }
           >
-            {selectedPlaylist.pinnedLikes && (
-              <span
-                className="material-symbol material-symbol--filled"
-                style={{ fontSize: 34 }}
-              >
-                favorite
-              </span>
+            {selectedPlaylist.thumbnailUrl ? (
+              <img
+                src={selectedPlaylist.thumbnailUrl}
+                alt=""
+                className="cover-img"
+                referrerPolicy="no-referrer"
+              />
+            ) : (
+              selectedPlaylist.pinnedLikes && (
+                <span
+                  className="material-symbol material-symbol--filled"
+                  style={{ fontSize: 34 }}
+                >
+                  favorite
+                </span>
+              )
             )}
           </div>
 
@@ -145,13 +175,17 @@ export function HomeView({
             </div>
             <h1 className="playlist-view-title">{selectedPlaylist.title}</h1>
             <p className="hero-subtitle">
-              {formatPlaylistSubtitle(selectedPlaylist, count)}
+              {playlistLoading
+                ? "Cargando canciones desde YouTube Music…"
+                : selectedPlaylist.browseId && playlistTracks.length === 0
+                  ? selectedPlaylist.subtitle
+                  : formatPlaylistSubtitle(selectedPlaylist, count)}
             </p>
             <div className="playlist-view-actions">
               <button
                 type="button"
                 className="primary-cta"
-                disabled={playlistTracks.length === 0}
+                disabled={playlistTracks.length === 0 || playlistLoading}
                 onClick={() => {
                   if (playlistTracks[0]) onPlayTrack(playlistTracks[0]);
                 }}
@@ -168,11 +202,18 @@ export function HomeView({
         </section>
 
         <section aria-label="Pistas de la lista">
-          {playlistTracks.length > 0 ? (
+          {playlistLoading ? (
+            <div className="empty-state-card">
+              <span className="material-symbol spin-icon" style={{ fontSize: 26 }}>
+                progress_activity
+              </span>
+              <p>Obteniendo pistas de YouTube Music…</p>
+            </div>
+          ) : playlistTracks.length > 0 ? (
             <div className="recent-list">
               {playlistTracks.map((track, idx) => (
                 <TrackListRow
-                  key={track.id}
+                  key={`${track.id}-${idx}`}
                   track={track}
                   index={idx}
                   isActive={track.id === currentTrackId}
@@ -199,28 +240,53 @@ export function HomeView({
     <main className="glass-pane center-pane scroller">
       <section className="hero-banner" aria-label="Hecho para ti">
         <div>
-          <div className="hero-eyebrow">SINCRONIZADO CON YOUTUBE MUSIC</div>
+          <div className="hero-eyebrow">
+            {connected ? "SINCRONIZADO CON YOUTUBE MUSIC" : "MODO LOCAL · CONECTA TU CUENTA"}
+          </div>
           <h1 className="hero-title">Hecho para ti</h1>
           <p className="hero-subtitle">
-            Mixes diarios y rotación personalizada según lo que escuchaste esta semana.
+            {connected
+              ? "Mixes diarios y rotación personalizada según lo que escuchaste en tu cuenta."
+              : "Inicia sesión con tu cuenta de Google para traer tus playlists, Me Gusta y recomendaciones reales."}
           </p>
         </div>
 
-        <button type="button" className="primary-cta" onClick={() => onPlayMix()}>
-          <img src={playIcon} width={15} height={15} alt="" />
-          <span>Reproducir Mix</span>
-        </button>
+        <div className="hero-actions">
+          <button type="button" className="primary-cta" onClick={() => onPlayMix()}>
+            <img src={playIcon} width={15} height={15} alt="" />
+            <span>Reproducir Mix</span>
+          </button>
+
+          {!connected && (
+            <button
+              type="button"
+              className="secondary-pill-btn"
+              onClick={onConnectAccount}
+            >
+              Conectar cuenta de Google
+            </button>
+          )}
+        </div>
       </section>
 
       <section className="quick-grid" aria-label="Accesos rápidos">
-        {QUICK_ACCESS.map((item) => (
+        {quickAccess.slice(0, 4).map((item) => (
           <button
             key={item.id}
             type="button"
             className="quick-card"
             onClick={() => onSelectQuickItem(item)}
           >
-            <div className="quick-card__cover" style={{ background: item.coverGradient }} />
+            <div className="quick-card__cover" style={{ background: item.coverGradient }}>
+              {item.thumbnailUrl && (
+                <img
+                  src={item.thumbnailUrl}
+                  alt=""
+                  className="cover-img"
+                  referrerPolicy="no-referrer"
+                />
+              )}
+            </div>
             <div style={{ minWidth: 0 }}>
               <h3 className="quick-card__title">{item.title}</h3>
               <span className="quick-card__sub">{item.subtitle}</span>
@@ -232,20 +298,29 @@ export function HomeView({
       <section aria-label="Mixes para hoy">
         <div className="section-header">
           <h2 className="section-title">Mixes para hoy</h2>
-          <button type="button" className="section-link" onClick={() => onPlayMix(TODAY_MIXES[0])}>
+          <button type="button" className="section-link" onClick={() => onPlayMix(mixes[0])}>
             Ver todo
           </button>
         </div>
 
         <div className="mixes-grid">
-          {TODAY_MIXES.map((mix) => (
+          {mixes.slice(0, 4).map((mix) => (
             <button
               key={mix.id}
               type="button"
               className="mix-card"
               onClick={() => onPlayMix(mix)}
             >
-              <div className="mix-card__cover" style={{ background: mix.coverGradient }} />
+              <div className="mix-card__cover" style={{ background: mix.coverGradient }}>
+                {mix.thumbnailUrl && (
+                  <img
+                    src={mix.thumbnailUrl}
+                    alt=""
+                    className="cover-img"
+                    referrerPolicy="no-referrer"
+                  />
+                )}
+              </div>
               <div>
                 <h3 className="mix-card__title">{mix.title}</h3>
                 <span className="mix-card__sub">{mix.subtitle}</span>
@@ -255,15 +330,17 @@ export function HomeView({
         </div>
       </section>
 
-      <section aria-label="Escuchado recientemente">
+      <section aria-label="Recomendaciones y recientes">
         <div className="section-header" style={{ marginBottom: 8 }}>
-          <h2 className="section-title section-title--sm">Escuchado recientemente</h2>
+          <h2 className="section-title section-title--sm">
+            {connected ? "Selección rápida para ti" : "Escuchado recientemente"}
+          </h2>
         </div>
 
         <div className="recent-list">
-          {tracks.slice(0, 5).map((track, idx) => (
+          {tracks.slice(0, 6).map((track, idx) => (
             <TrackListRow
-              key={track.id}
+              key={`${track.id}-${idx}`}
               track={track}
               index={idx}
               isActive={track.id === currentTrackId}

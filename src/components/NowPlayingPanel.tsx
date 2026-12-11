@@ -39,7 +39,16 @@ export function NowPlayingPanel({
           className="now-cover"
           style={{ background: currentTrack.coverGradient }}
           aria-label={`Carátula de ${currentTrack.title}`}
-        />
+        >
+          {currentTrack.thumbnailUrl && (
+            <img
+              src={currentTrack.thumbnailUrl}
+              alt={currentTrack.title}
+              className="cover-img"
+              referrerPolicy="no-referrer"
+            />
+          )}
+        </div>
 
         <div className="now-track-head">
           <div style={{ minWidth: 0 }}>
@@ -136,7 +145,16 @@ export function NowPlayingPanel({
                     <div
                       className="queue-item__cover"
                       style={{ background: track.coverGradient }}
-                    />
+                    >
+                      {track.thumbnailUrl && (
+                        <img
+                          src={track.thumbnailUrl}
+                          alt=""
+                          className="cover-img"
+                          referrerPolicy="no-referrer"
+                        />
+                      )}
+                    </div>
                     <div className="queue-item__meta">
                       <div className="queue-item__title">{track.title}</div>
                       <div className="queue-item__artist">{track.artist}</div>

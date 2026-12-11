@@ -2,19 +2,23 @@ export type LibraryCategory = "playlist" | "album" | "mix";
 
 export interface PlaylistItem {
   id: string;
+  browseId?: string;
   title: string;
   subtitle: string;
   category: LibraryCategory;
   coverGradient: string;
+  thumbnailUrl?: string;
   pinnedLikes?: boolean;
   trackIds: string[];
 }
 
 export interface MixCard {
   id: string;
+  browseId?: string;
   title: string;
   subtitle: string;
   coverGradient: string;
+  thumbnailUrl?: string;
 }
 
 export interface LyricLine {
@@ -30,6 +34,7 @@ export interface Track {
   album: string;
   durationSec: number;
   coverGradient: string;
+  thumbnailUrl?: string;
   playlistName: string;
   lyrics: LyricLine[];
 }

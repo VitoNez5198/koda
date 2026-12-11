@@ -1,0 +1,165 @@
+import { invoke } from "@tauri-apps/api/core";
+import { MixCard, PlaylistItem, Track } from "../data/mockLibrary";
+
+export type SearchFilter = "all" | "songs" | "albums" | "artists" | "videos";
+
+export interface YtmTrackDto {
+  id: string;
+  videoId: string;
+  title: string;
+  artist: string;
+  album: string;
+  durationSec: number;
+  thumbnailUrl: string | null;
+  playlistName: string;
+}
+
+export interface YtmCardDto {
+  id: string;
+  browseId: string;
+  title: string;
+  subtitle: string;
+  category: string;
+  thumbnailUrl: string | null;
+  pinnedLikes: boolean;
+}
+
+export interface YtmTopResultDto {
+  title: string;
+  subtitle: string;
+  kind: string;
+  thumbnailUrl: string | null;
+  videoId: string | null;
+  browseId: string | null;
+}
+
+export interface YtmSearchResult {
+  topResult: YtmTopResultDto | null;
+  songs: YtmTrackDto[];
+  albums: YtmCardDto[];
+  artists: YtmCardDto[];
+  videos: YtmTrackDto[];
+}
+
+export interface YtmLibraryResult {
+  connected: boolean;
+  playlists: YtmCardDto[];
+  albums: YtmCardDto[];
+}
+
+export interface YtmHomeResult {
+  quickPicks: YtmTrackDto[];
+  mixes: YtmCardDto[];
+}
+
+export interface YtmPlaylistDetail {
+  browseId: string;
+  title: string;
+  subtitle: string;
+  thumbnailUrl: string | null;
+  tracks: YtmTrackDto[];
+}
+
+export interface ResolvedStream {
+  url: string;
+  qualityLabel: string;
+}
+
+const FALLBACK_GRADIENTS = [
+  "linear-gradient(140deg, #1b1736 0%, #3d1b49 55%, #ff4c84 125%)",
+  "linear-gradient(140deg, #19263a 0%, #2b4464 60%, #7a5afd 125%)",
+  "linear-gradient(140deg, #152b34 0%, #20495a 60%, #22c7e8 125%)",
+  "linear-gradient(140deg, #2b211a 0%, #523924 60%, #f59e0b 125%)",
+  "linear-gradient(140deg, #1d352d 0%, #245243 60%, #16c47f 125%)",
+];
+
+function pickGradient(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return FALLBACK_GRADIENTS[hash % FALLBACK_GRADIENTS.length];
+}
+
+export function dtoToTrack(dto: YtmTrackDto): Track {
+  return {
+    id: dto.id || dto.videoId,
+    videoId: dto.videoId,
+    title: dto.title,
+    artist: dto.artist,
+    album: dto.album,
+    durationSec: dto.durationSec,
+    coverGradient: pickGradient(dto.videoId || dto.title),
+    thumbnailUrl: dto.thumbnailUrl ?? undefined,
+    playlistName: dto.playlistName || "YouTube Music",
+    lyrics: [
+      {
+        timeSec: 0,
+        text: `${dto.title} — ${dto.artist}`,
+      },
+      {
+        timeSec: 20,
+        text: "Reproduciendo audio desde YouTube Music",
+      },
+    ],
+  };
+}
+
+export function dtoToPlaylistItem(dto: YtmCardDto): PlaylistItem {
+  const category =
+    dto.category === "album"
+      ? "album"
+      : dto.category === "mix"
+        ? "mix"
+        : "playlist";
+  return {
+    id: dto.browseId || dto.id,
+    browseId: dto.browseId,
+    title: dto.title,
+    subtitle: dto.subtitle,
+    category,
+    coverGradient: pickGradient(dto.browseId || dto.title),
+    thumbnailUrl: dto.thumbnailUrl ?? undefined,
+    pinnedLikes: dto.pinnedLikes,
+    trackIds: [],
+  };
+}
+
+export function dtoToMixCard(dto: YtmCardDto): MixCard {
+  return {
+    id: dto.browseId || dto.id,
+    browseId: dto.browseId,
+    title: dto.title,
+    subtitle: dto.subtitle,
+    coverGradient: pickGradient(dto.browseId || dto.title),
+    thumbnailUrl: dto.thumbnailUrl ?? undefined,
+  };
+}
+
+export async function getYtmLibrary(): Promise<YtmLibraryResult> {
+  return invoke<YtmLibraryResult>("get_ytm_library");
+}
+
+export async function getYtmHome(): Promise<YtmHomeResult> {
+  return invoke<YtmHomeResult>("get_ytm_home");
+}
+
+export async function getYtmPlaylistTracks(
+  browseId: string,
+): Promise<YtmPlaylistDetail> {
+  return invoke<YtmPlaylistDetail>("get_ytm_playlist_tracks", { browseId });
+}
+
+export async function searchYtm(
+  query: string,
+  filter: SearchFilter = "all",
+): Promise<YtmSearchResult> {
+  return invoke<YtmSearchResult>("search_ytm", { query, filter });
+}
+
+export async function resolveAudioStream(
+  videoId: string,
+  quality: "128" | "256" = "256",
+): Promise<ResolvedStream> {
+  return invoke<ResolvedStream>("resolve_audio_stream", { videoId, quality });
+}

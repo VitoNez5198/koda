@@ -14,6 +14,9 @@ interface LibrarySidebarProps {
   selectedId: string | null;
   playingPlaylistName: string;
   likedCount: number;
+  connected: boolean;
+  syncing: boolean;
+  onSyncLibrary: () => void;
   onSelectPlaylist: (item: PlaylistItem) => void;
   onCreatePlaylist: () => void;
 }
@@ -31,6 +34,9 @@ export function LibrarySidebar({
   selectedId,
   playingPlaylistName,
   likedCount,
+  connected,
+  syncing,
+  onSyncLibrary,
   onSelectPlaylist,
   onCreatePlaylist,
 }: LibrarySidebarProps) {
@@ -50,10 +56,31 @@ export function LibrarySidebar({
           <h2 className="library-title">Tu Biblioteca</h2>
         </div>
 
-        <button type="button" className="create-btn" onClick={onCreatePlaylist}>
-          <img src={plusIcon} width={14} height={14} alt="" />
-          <span>Crear</span>
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          {connected && (
+            <button
+              type="button"
+              className="circle-btn"
+              style={{ width: 26, height: 26 }}
+              title="Sincronizar biblioteca"
+              aria-label="Sincronizar biblioteca"
+              disabled={syncing}
+              onClick={onSyncLibrary}
+            >
+              <span
+                className={`material-symbol ${syncing ? "spin-icon" : ""}`}
+                style={{ fontSize: 15 }}
+              >
+                sync
+              </span>
+            </button>
+          )}
+
+          <button type="button" className="create-btn" onClick={onCreatePlaylist}>
+            <img src={plusIcon} width={14} height={14} alt="" />
+            <span>Crear</span>
+          </button>
+        </div>
       </div>
 
       <div className="chip-row" role="tablist" aria-label="Filtrar biblioteca">
@@ -75,7 +102,12 @@ export function LibrarySidebar({
         {visibleItems.map((item) => {
           const isSelected = item.id === selectedId;
           const isPlaying = item.title === playingPlaylistName;
-          const count = item.pinnedLikes ? likedCount : item.trackIds.length;
+          const sub = item.browseId
+            ? item.subtitle
+            : formatPlaylistSubtitle(
+                item,
+                item.pinnedLikes ? likedCount : item.trackIds.length,
+              );
 
           return (
             <button
@@ -85,16 +117,31 @@ export function LibrarySidebar({
               onClick={() => onSelectPlaylist(item)}
             >
               <div
-                className={`library-thumb ${item.pinnedLikes ? "library-thumb--likes" : ""}`}
-                style={item.pinnedLikes ? undefined : { background: item.coverGradient }}
+                className={`library-thumb ${
+                  item.pinnedLikes && !item.thumbnailUrl ? "library-thumb--likes" : ""
+                }`}
+                style={
+                  item.pinnedLikes && !item.thumbnailUrl
+                    ? undefined
+                    : { background: item.coverGradient }
+                }
               >
-                {item.pinnedLikes && (
-                  <span
-                    className="material-symbol material-symbol--filled"
-                    style={{ fontSize: 18 }}
-                  >
-                    favorite
-                  </span>
+                {item.thumbnailUrl ? (
+                  <img
+                    src={item.thumbnailUrl}
+                    alt=""
+                    className="cover-img"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  item.pinnedLikes && (
+                    <span
+                      className="material-symbol material-symbol--filled"
+                      style={{ fontSize: 18 }}
+                    >
+                      favorite
+                    </span>
+                  )
                 )}
               </div>
 
@@ -102,7 +149,7 @@ export function LibrarySidebar({
                 <span className={`library-name ${isPlaying ? "library-name--playing" : ""}`}>
                   {item.title}
                 </span>
-                <span className="library-sub">{formatPlaylistSubtitle(item, count)}</span>
+                <span className="library-sub">{sub}</span>
               </div>
             </button>
           );
