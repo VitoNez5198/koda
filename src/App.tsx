@@ -46,6 +46,16 @@ const GUEST_ACCOUNT: YtmAccount = {
   avatarUrl: null,
 };
 
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function formatErrorMessage(err: unknown, fallback: string): string {
+  if (typeof err === "string" && err.trim()) return err;
+  if (err instanceof Error && err.message.trim()) return err.message;
+  return fallback;
+}
+
 interface ContextMenuState {
   track: Track;
   x: number;
@@ -418,10 +428,23 @@ export function App() {
 
   const handleLoginGoogle = async (forceChooseAccount: boolean) => {
     setAuthError(null);
+    if (!isTauriRuntime()) {
+      const msg =
+        "Usa la ventana nativa de Soniq (no el navegador) para conectar Google.";
+      setAuthError(msg);
+      showToast(msg);
+      return;
+    }
     try {
       await invoke("open_ytm_login", { forceChooseAccount });
+      showToast("Completa el inicio de sesión en la ventana de Google");
     } catch (err) {
-      setAuthError(typeof err === "string" ? err : "No se pudo abrir el acceso de Google.");
+      const msg = formatErrorMessage(
+        err,
+        "No se pudo abrir la ventana de Google.",
+      );
+      setAuthError(msg);
+      showToast(msg);
     }
   };
 
@@ -431,7 +454,9 @@ export function App() {
       const guest = await invoke<YtmAccount>("logout_ytm");
       setAccount(guest);
     } catch (err) {
-      setAuthError(typeof err === "string" ? err : "No se pudo cerrar la sesión.");
+      const msg = formatErrorMessage(err, "No se pudo cerrar la sesión.");
+      setAuthError(msg);
+      showToast(msg);
     }
   };
 

@@ -459,23 +459,6 @@ export function TopHeader({
                   </button>
                 </>
               )}
-
-              <div className="profile-menu__divider" />
-
-              <button
-                type="button"
-                role="menuitem"
-                className="menu-item"
-                onClick={() => {
-                  setProfileOpen(false);
-                  setThemeOpen(true);
-                }}
-              >
-                <span className="material-symbol" style={{ fontSize: 18 }}>
-                  palette
-                </span>
-                <span>Personalizar color de acento</span>
-              </button>
             </div>
           </div>
         )}
