@@ -14,6 +14,7 @@ interface NowPlayingPanelProps {
   onSeek: (sec: number) => void;
   onOpenFullscreenLyrics: () => void;
   queue: Track[];
+  activeMenuTrackId: string | null;
   onSelectTrack: (track: Track) => void;
   onClearQueue: () => void;
   onOpenQueueTrackMenu: (event: React.MouseEvent, track: Track) => void;
@@ -32,6 +33,7 @@ export function NowPlayingPanel({
   onSeek,
   onOpenFullscreenLyrics,
   queue,
+  activeMenuTrackId,
   onSelectTrack,
   onClearQueue,
   onOpenQueueTrackMenu,
@@ -203,12 +205,15 @@ export function NowPlayingPanel({
               ) : (
                 queue.map((track, idx) => {
                   const isCurrent = track.id === currentTrack.id;
+                  const isMenuOpen = track.id === activeMenuTrackId;
                   return (
                     <div
                       key={`${track.id}-${idx}`}
                       role="button"
                       tabIndex={0}
-                      className={`queue-item ${isCurrent ? "queue-item--active" : ""}`}
+                      className={`queue-item ${isCurrent ? "queue-item--active" : ""} ${
+                        isMenuOpen ? "queue-item--menu-open" : ""
+                      }`}
                       onClick={() => onSelectTrack(track)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
@@ -240,9 +245,11 @@ export function NowPlayingPanel({
                         <div className="queue-item__artist">{track.artist}</div>
                       </div>
                       <div className="track-row__actions">
-                        <span className="track-row__duration">
-                          {formatTime(track.durationSec)}
-                        </span>
+                        {track.durationSec > 0 && (
+                          <span className="track-row__duration">
+                            {formatTime(track.durationSec)}
+                          </span>
+                        )}
                         <button
                           type="button"
                           className="track-more-btn"

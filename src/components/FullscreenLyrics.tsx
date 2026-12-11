@@ -62,7 +62,7 @@ export function FullscreenLyrics({
   useEffect(() => {
     try {
       const win = getCurrentWindow();
-      void win.isFullscreen().then(setWinFullscreen).catch(() => {});
+      void win.isMaximized().then(setWinFullscreen).catch(() => {});
     } catch {
       // Ejecutando fuera de Tauri
     }
@@ -87,9 +87,8 @@ export function FullscreenLyrics({
   const toggleNativeFullscreen = async () => {
     try {
       const win = getCurrentWindow();
-      const next = !(await win.isFullscreen());
-      await win.setFullscreen(next);
-      setWinFullscreen(next);
+      await win.toggleMaximize();
+      setWinFullscreen(await win.isMaximized());
     } catch {
       setWinFullscreen((prev) => !prev);
     }
@@ -129,7 +128,7 @@ export function FullscreenLyrics({
       />
       <div className="fs-lyrics-scrim" aria-hidden="true" />
 
-      <div className="fs-lyrics-topbar" data-tauri-drag-region>
+      <div className="fs-lyrics-topbar">
         <div className="fs-lyrics-badge">
           <span className="status-dot" />
           <span>{lyricsSynced ? "LETRAS SINCRONIZADAS" : "LETRA DE LA CANCIÓN"}</span>
@@ -173,7 +172,7 @@ export function FullscreenLyrics({
             <span className="material-symbol" style={{ fontSize: 16 }}>
               {winFullscreen ? "close_fullscreen" : "fullscreen"}
             </span>
-            <span>{winFullscreen ? "Salir de pantalla completa" : "Maximizar ventana"}</span>
+            <span>{winFullscreen ? "Restaurar ventana" : "Maximizar ventana"}</span>
           </button>
 
           <button

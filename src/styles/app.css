@@ -685,6 +685,11 @@ input:focus-visible {
   grid-template-columns: clamp(248px, 23vw, 310px) minmax(0, 1fr) clamp(256px, 23vw, 310px);
   gap: 8px;
   padding: 8px;
+  transition: grid-template-columns 0.2s ease;
+}
+
+.workspace-grid--library-collapsed {
+  grid-template-columns: 76px minmax(0, 1fr) clamp(256px, 23vw, 310px);
 }
 
 .glass-pane {
@@ -704,6 +709,43 @@ input:focus-visible {
 .library-pane {
   padding: 17px;
   gap: 16px;
+}
+
+.library-pane--collapsed {
+  padding: 14px 10px;
+  align-items: center;
+  gap: 12px;
+}
+
+.library-collapse-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.library-collapse-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.library-create-mini {
+  width: 44px;
+  height: 36px;
+  border-radius: 10px;
+}
+
+.library-item--collapsed {
+  justify-content: center;
+  padding: 4px;
+}
+
+.library-thumb--active {
+  border: 2px solid var(--accent);
 }
 
 .library-header {
@@ -869,7 +911,6 @@ input:focus-visible {
   background:
     radial-gradient(circle at 85% 20%, var(--accent-glow) 0%, transparent 55%),
     var(--surface-card);
-  backdrop-filter: blur(var(--glass-card-blur));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11);
   display: flex;
   flex-direction: column;
@@ -936,7 +977,6 @@ input:focus-visible {
   border-radius: 12px;
   border: 1px solid var(--border-card);
   background: var(--surface-card);
-  backdrop-filter: blur(var(--glass-card-blur));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11);
   display: flex;
   align-items: center;
@@ -1024,7 +1064,6 @@ input:focus-visible {
   border-radius: 16px;
   border: 1px solid var(--border-card);
   background: var(--surface-card);
-  backdrop-filter: blur(var(--glass-card-blur));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11);
   text-align: left;
   transition: transform 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
@@ -1091,6 +1130,14 @@ input:focus-visible {
   background: rgba(255, 255, 255, 0.05);
 }
 
+.track-row--menu-open,
+.track-row--menu-open:hover,
+.queue-item--menu-open,
+.queue-item--menu-open:hover {
+  background: color-mix(in srgb, var(--accent) 14%, rgba(255, 255, 255, 0.06));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
 .track-row__actions {
   display: flex;
   align-items: center;
@@ -1112,8 +1159,10 @@ input:focus-visible {
 
 .track-row:hover .track-more-btn,
 .track-row:focus-within .track-more-btn,
+.track-row--menu-open .track-more-btn,
 .queue-item:hover .track-more-btn,
 .queue-item:focus-within .track-more-btn,
+.queue-item--menu-open .track-more-btn,
 .track-more-btn:focus-visible {
   opacity: 1;
 }
@@ -1134,7 +1183,6 @@ input:focus-visible {
   background:
     radial-gradient(circle at 85% 20%, var(--accent-glow) 0%, transparent 55%),
     var(--surface-card);
-  backdrop-filter: blur(var(--glass-card-blur));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11);
 }
 
@@ -1380,7 +1428,6 @@ input:focus-visible {
   border-radius: 16px;
   border: 1px solid var(--border-card);
   background: var(--surface-card);
-  backdrop-filter: blur(var(--glass-card-blur));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11);
   overflow: hidden;
 }
@@ -1888,7 +1935,6 @@ input:focus-visible {
   border-radius: 16px;
   border: 1px solid var(--border-card);
   background: var(--surface-card);
-  backdrop-filter: blur(var(--glass-card-blur));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11);
 }
 
@@ -1942,7 +1988,6 @@ input:focus-visible {
   border-radius: 16px;
   border: 1px solid var(--border-card);
   background: var(--surface-card);
-  backdrop-filter: blur(var(--glass-card-blur));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11);
   display: flex;
   flex-direction: column;

@@ -111,20 +111,6 @@ export function TrackContextMenu({
       role="menu"
       aria-label={`Opciones para ${track.title}`}
     >
-      <div className="context-menu__head">
-        <div
-          className="context-menu__cover"
-          style={{ background: track.coverGradient }}
-          aria-hidden="true"
-        />
-        <div className="context-menu__meta">
-          <div className="context-menu__title">{track.title}</div>
-          <div className="context-menu__artist">{track.artist}</div>
-        </div>
-      </div>
-
-      <div className="context-menu__divider" />
-
       <button
         type="button"
         role="menuitem"

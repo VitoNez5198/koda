@@ -23,7 +23,7 @@ fn shared_client() -> &'static reqwest::Client {
 
 #[derive(Default)]
 pub struct StreamCache {
-    entries: Mutex<HashMap<(String, String), (String, Instant)>>,
+    entries: Mutex<HashMap<(String, String), (String, Option<u64>, Instant)>>,
 }
 
 #[derive(Default)]
@@ -122,6 +122,7 @@ pub struct YtmPlaylistDetail {
 pub struct ResolvedStream {
     pub url: String,
     pub quality_label: String,
+    pub duration_sec: Option<u64>,
 }
 
 async fn innertube_post(app: &AppHandle, endpoint: &str, mut payload: Value) -> Result<Value, String> {
@@ -205,6 +206,20 @@ fn normalize_url(raw: &str) -> String {
     }
 }
 
+fn upgrade_thumbnail_url(raw: &str) -> String {
+    let normalized = normalize_url(raw);
+    if normalized.contains("lh3.googleusercontent.com") || normalized.contains("yt3.ggpht.com") {
+        if let Some(slash_idx) = normalized.rfind('/') {
+            let tail = &normalized[slash_idx..];
+            if let Some(eq_rel) = tail.find("=w").or_else(|| tail.find("=s")) {
+                let prefix = &normalized[..slash_idx + eq_rel];
+                return format!("{prefix}=w544-h544-l90-rj");
+            }
+        }
+    }
+    normalized
+}
+
 fn extract_best_thumbnail(val: &Value) -> Option<String> {
     let thumbs = val
         .get("musicThumbnailRenderer")
@@ -218,7 +233,7 @@ fn extract_best_thumbnail(val: &Value) -> Option<String> {
         .last()
         .and_then(|t| t.get("url"))
         .and_then(|u| u.as_str())
-        .map(normalize_url)
+        .map(upgrade_thumbnail_url)
 }
 
 fn parse_duration_str(text: &str) -> u64 {
@@ -410,7 +425,7 @@ fn parse_list_item_track(renderer: &Value, default_playlist: &str) -> Option<Ytm
             artist_parts.join(", ")
         },
         album,
-        duration_sec: if duration_sec > 0 { duration_sec } else { 180 },
+        duration_sec,
         thumbnail_url,
         playlist_name: default_playlist.to_string(),
     })
@@ -495,7 +510,7 @@ fn parse_two_row_track(renderer: &Value, default_playlist: &str) -> Option<YtmTr
         title,
         artist,
         album,
-        duration_sec: 180,
+        duration_sec: 0,
         thumbnail_url,
         playlist_name: default_playlist.to_string(),
     })
@@ -1005,7 +1020,7 @@ async fn run_yt_dlp(video_id: &str, format: &str, cookies: Option<&std::path::Pa
         .ok_or_else(|| "yt-dlp no devolvió una URL de audio válida".to_string())
 }
 
-async fn resolve_via_innertube_ios(video_id: &str, quality: &str) -> Result<String, String> {
+async fn resolve_via_innertube_ios(video_id: &str, quality: &str) -> Result<(String, Option<u64>), String> {
     let client = shared_client();
     let payload = json!({
         "videoId": video_id,
@@ -1040,6 +1055,15 @@ async fn resolve_via_innertube_ios(video_id: &str, quality: &str) -> Result<Stri
         .json()
         .await
         .map_err(|e| format!("JSON inválido de InnerTube IOS: {e}"))?;
+
+    let duration_sec = val
+        .get("videoDetails")
+        .and_then(|v| v.get("lengthSeconds"))
+        .and_then(|d| {
+            d.as_u64()
+                .or_else(|| d.as_str().and_then(|s| s.parse::<u64>().ok()))
+        })
+        .filter(|d| *d > 0);
 
     let formats = val
         .get("streamingData")
@@ -1090,7 +1114,7 @@ async fn resolve_via_innertube_ios(video_id: &str, quality: &str) -> Result<Stri
     };
 
     chosen
-        .map(|(_, u)| u.clone())
+        .map(|(_, u)| (u.clone(), duration_sec))
         .ok_or_else(|| "No se pudo elegir stream de audio".to_string())
 }
 
@@ -1126,11 +1150,12 @@ pub async fn resolve_audio_stream(
 
     if !bypass {
         if let Ok(guard) = state.entries.lock() {
-            if let Some((cached_url, ts)) = guard.get(&(video_id.clone(), q_key.clone())) {
+            if let Some((cached_url, cached_dur, ts)) = guard.get(&(video_id.clone(), q_key.clone())) {
                 if ts.elapsed() < STREAM_TTL {
                     return Ok(ResolvedStream {
                         url: cached_url.clone(),
                         quality_label,
+                        duration_sec: *cached_dur,
                     });
                 }
             }
@@ -1143,12 +1168,12 @@ pub async fn resolve_audio_stream(
         "bestaudio[ext=m4a]/bestaudio"
     };
 
-    let url = if !bypass {
+    let (url, duration_sec) = if !bypass {
         match resolve_via_innertube_ios(&video_id, &q_key).await {
-            Ok(direct_url) => direct_url,
+            Ok((direct_url, dur)) => (direct_url, dur),
             Err(_) => {
                 let cookies = auth::cookies_path(&app);
-                match run_yt_dlp(&video_id, format_str, cookies.as_deref()).await {
+                let u = match run_yt_dlp(&video_id, format_str, cookies.as_deref()).await {
                     Ok(u) => u,
                     Err(first_err) => {
                         if cookies.is_some() {
@@ -1159,12 +1184,13 @@ pub async fn resolve_audio_stream(
                             return Err(format!("No se pudo obtener el audio: {first_err}"));
                         }
                     }
-                }
+                };
+                (u, None)
             }
         }
     } else {
         let cookies = auth::cookies_path(&app);
-        match run_yt_dlp(&video_id, format_str, cookies.as_deref()).await {
+        let u = match run_yt_dlp(&video_id, format_str, cookies.as_deref()).await {
             Ok(u) => u,
             Err(first_err) => {
                 if cookies.is_some() {
@@ -1175,14 +1201,19 @@ pub async fn resolve_audio_stream(
                     return Err(format!("No se pudo obtener el audio: {first_err}"));
                 }
             }
-        }
+        };
+        (u, None)
     };
 
     if let Ok(mut guard) = state.entries.lock() {
-        guard.insert((video_id, q_key), (url.clone(), Instant::now()));
+        guard.insert((video_id, q_key), (url.clone(), duration_sec, Instant::now()));
     }
 
-    Ok(ResolvedStream { url, quality_label })
+    Ok(ResolvedStream {
+        url,
+        quality_label,
+        duration_sec,
+    })
 }
 
 fn clean_track_title(title: &str) -> String {

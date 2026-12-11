@@ -16,6 +16,8 @@ interface LibrarySidebarProps {
   likedCount: number;
   connected: boolean;
   syncing: boolean;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
   onSyncLibrary: () => void;
   onSelectPlaylist: (item: PlaylistItem) => void;
   onCreatePlaylist: () => void;
@@ -36,6 +38,8 @@ export function LibrarySidebar({
   likedCount,
   connected,
   syncing,
+  collapsed,
+  onToggleCollapse,
   onSyncLibrary,
   onSelectPlaylist,
   onCreatePlaylist,
@@ -47,56 +51,96 @@ export function LibrarySidebar({
   });
 
   return (
-    <aside className="glass-pane library-pane" aria-label="Tu Biblioteca">
+    <aside
+      className={`glass-pane library-pane ${collapsed ? "library-pane--collapsed" : ""}`}
+      aria-label="Tu Biblioteca"
+    >
       <div className="library-header">
-        <div className="library-title-group">
-          <span className="material-symbol" aria-hidden="true">
-            library_music
-          </span>
-          <h2 className="library-title">Tu Biblioteca</h2>
-        </div>
-
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          {connected && (
-            <button
-              type="button"
-              className="circle-btn"
-              style={{ width: 26, height: 26 }}
-              title="Sincronizar biblioteca"
-              aria-label="Sincronizar biblioteca"
-              disabled={syncing}
-              onClick={onSyncLibrary}
-            >
-              <span
-                className={`material-symbol ${syncing ? "spin-icon" : ""}`}
-                style={{ fontSize: 15 }}
-              >
-                sync
-              </span>
-            </button>
-          )}
-
-          <button type="button" className="create-btn" onClick={onCreatePlaylist}>
-            <img src={plusIcon} width={14} height={14} alt="" />
-            <span>Crear</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="chip-row" role="tablist" aria-label="Filtrar biblioteca">
-        {FILTER_OPTIONS.map((opt) => (
+        {collapsed ? (
           <button
-            key={opt.id}
             type="button"
-            role="tab"
-            aria-selected={filter === opt.id}
-            className={`filter-chip ${filter === opt.id ? "filter-chip--active" : ""}`}
-            onClick={() => onFilterChange(opt.id)}
+            className="circle-btn"
+            style={{ width: 34, height: 34 }}
+            title="Expandir biblioteca"
+            aria-label="Expandir biblioteca"
+            onClick={onToggleCollapse}
           >
-            {opt.label}
+            <span className="material-symbol" style={{ fontSize: 18 }}>
+              left_panel_open
+            </span>
           </button>
-        ))}
+        ) : (
+          <>
+            <div className="library-title-group">
+              <button
+                type="button"
+                className="library-collapse-btn"
+                title="Minimizar biblioteca"
+                aria-label="Minimizar biblioteca"
+                onClick={onToggleCollapse}
+              >
+                <span className="material-symbol" style={{ fontSize: 18 }}>
+                  left_panel_close
+                </span>
+              </button>
+              <h2 className="library-title">Tu Biblioteca</h2>
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              {connected && (
+                <button
+                  type="button"
+                  className="circle-btn"
+                  style={{ width: 26, height: 26 }}
+                  title="Sincronizar biblioteca"
+                  aria-label="Sincronizar biblioteca"
+                  disabled={syncing}
+                  onClick={onSyncLibrary}
+                >
+                  <span
+                    className={`material-symbol ${syncing ? "spin-icon" : ""}`}
+                    style={{ fontSize: 15 }}
+                  >
+                    sync
+                  </span>
+                </button>
+              )}
+
+              <button type="button" className="create-btn" onClick={onCreatePlaylist}>
+                <img src={plusIcon} width={14} height={14} alt="" />
+                <span>Crear</span>
+              </button>
+            </div>
+          </>
+        )}
       </div>
+
+      {collapsed ? (
+        <button
+          type="button"
+          className="circle-btn library-create-mini"
+          title="Crear nueva playlist"
+          aria-label="Crear nueva playlist"
+          onClick={onCreatePlaylist}
+        >
+          <img src={plusIcon} width={14} height={14} alt="" />
+        </button>
+      ) : (
+        <div className="chip-row" role="tablist" aria-label="Filtrar biblioteca">
+          {FILTER_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              role="tab"
+              aria-selected={filter === opt.id}
+              className={`filter-chip ${filter === opt.id ? "filter-chip--active" : ""}`}
+              onClick={() => onFilterChange(opt.id)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       <nav className="library-list scroller">
         {visibleItems.map((item) => {
@@ -113,13 +157,17 @@ export function LibrarySidebar({
             <button
               key={item.id}
               type="button"
-              className={`library-item ${isSelected ? "library-item--selected" : ""}`}
+              title={`${item.title} · ${sub}`}
+              aria-label={item.title}
+              className={`library-item ${isSelected ? "library-item--selected" : ""} ${
+                collapsed ? "library-item--collapsed" : ""
+              }`}
               onClick={() => onSelectPlaylist(item)}
             >
               <div
                 className={`library-thumb ${
                   item.pinnedLikes && !item.thumbnailUrl ? "library-thumb--likes" : ""
-                }`}
+                } ${collapsed && (isSelected || isPlaying) ? "library-thumb--active" : ""}`}
                 style={
                   item.pinnedLikes && !item.thumbnailUrl
                     ? undefined
@@ -145,12 +193,14 @@ export function LibrarySidebar({
                 )}
               </div>
 
-              <div className="library-meta">
-                <span className={`library-name ${isPlaying ? "library-name--playing" : ""}`}>
-                  {item.title}
-                </span>
-                <span className="library-sub">{sub}</span>
-              </div>
+              {!collapsed && (
+                <div className="library-meta">
+                  <span className={`library-name ${isPlaying ? "library-name--playing" : ""}`}>
+                    {item.title}
+                  </span>
+                  <span className="library-sub">{sub}</span>
+                </div>
+              )}
             </button>
           );
         })}

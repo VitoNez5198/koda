@@ -17,6 +17,7 @@ interface HomeViewProps {
   playlistLoading: boolean;
   likedCount: number;
   connected: boolean;
+  activeMenuTrackId: string | null;
   onConnectAccount: () => void;
   onBackToHome: () => void;
   onPlayTrack: (track: Track) => void;
@@ -35,6 +36,7 @@ function TrackListRow({
   track,
   index,
   isActive,
+  isMenuOpen,
   playlist,
   onPlay,
   onOpenMenu,
@@ -44,6 +46,7 @@ function TrackListRow({
   track: Track;
   index: number;
   isActive: boolean;
+  isMenuOpen: boolean;
   playlist: PlaylistItem | null;
   onPlay: (track: Track) => void;
   onOpenMenu: (
@@ -65,8 +68,11 @@ function TrackListRow({
     <div
       role="button"
       tabIndex={0}
-      className={`track-row ${isActive ? "track-row--active" : ""}`}
+      className={`track-row ${isActive ? "track-row--active" : ""} ${
+        isMenuOpen ? "track-row--menu-open" : ""
+      }`}
       onClick={() => onPlay(track)}
+      onMouseDown={() => onPrefetch?.(track)}
       onKeyDown={handleKeyDown}
       onMouseEnter={() => onPrefetch?.(track)}
       onMouseLeave={() => onCancelPrefetch?.()}
@@ -98,7 +104,9 @@ function TrackListRow({
       </div>
 
       <div className="track-row__actions">
-        <span className="track-row__duration">{formatTime(track.durationSec)}</span>
+        {track.durationSec > 0 && (
+          <span className="track-row__duration">{formatTime(track.durationSec)}</span>
+        )}
         <button
           type="button"
           className="track-more-btn"
@@ -128,6 +136,7 @@ export function HomeView({
   playlistLoading,
   likedCount,
   connected,
+  activeMenuTrackId,
   onConnectAccount,
   onBackToHome,
   onPlayTrack,
@@ -227,6 +236,7 @@ export function HomeView({
                   track={track}
                   index={idx}
                   isActive={track.id === currentTrackId}
+                  isMenuOpen={track.id === activeMenuTrackId}
                   playlist={selectedPlaylist}
                   onPlay={onPlayTrack}
                   onOpenMenu={onOpenTrackMenu}
@@ -356,6 +366,7 @@ export function HomeView({
               track={track}
               index={idx}
               isActive={track.id === currentTrackId}
+              isMenuOpen={track.id === activeMenuTrackId}
               playlist={null}
               onPlay={onPlayTrack}
               onOpenMenu={onOpenTrackMenu}

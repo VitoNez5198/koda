@@ -63,6 +63,7 @@ export interface YtmPlaylistDetail {
 export interface ResolvedStream {
   url: string;
   qualityLabel: string;
+  durationSec?: number | null;
 }
 
 export interface YtmLyricLineDto {

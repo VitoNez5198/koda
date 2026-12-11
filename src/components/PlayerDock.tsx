@@ -1,5 +1,3 @@
-import { useState } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Track, formatTime } from "../data/mockLibrary";
 
 interface PlayerDockProps {
@@ -21,6 +19,7 @@ interface PlayerDockProps {
   onToggleMute: () => void;
   onToggleShuffle: () => void;
   onToggleRepeat: () => void;
+  onOpenFullscreenLyrics: () => void;
 }
 
 export function PlayerDock({
@@ -42,9 +41,8 @@ export function PlayerDock({
   onToggleMute,
   onToggleShuffle,
   onToggleRepeat,
+  onOpenFullscreenLyrics,
 }: PlayerDockProps) {
-  const [isFullscreen, setIsFullscreen] = useState(false);
-
   const totalSec = durationSec > 0 ? durationSec : currentTrack.durationSec;
   const progressPct =
     totalSec > 0 ? Math.min(100, Math.max(0, (currentTimeSec / totalSec) * 100)) : 0;
@@ -52,6 +50,7 @@ export function PlayerDock({
   const displayedVolume = isMuted ? 0 : volume;
 
   const handleBarSeek = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (totalSec <= 0) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
     onSeek(Math.round(ratio * totalSec));
@@ -61,17 +60,6 @@ export function PlayerDock({
     const rect = event.currentTarget.getBoundingClientRect();
     const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
     onVolumeChange(Math.round(ratio * 100));
-  };
-
-  const toggleFullscreen = async () => {
-    try {
-      const win = getCurrentWindow();
-      const next = !(await win.isFullscreen());
-      await win.setFullscreen(next);
-      setIsFullscreen(next);
-    } catch {
-      setIsFullscreen((prev) => !prev);
-    }
   };
 
   return (
@@ -170,13 +158,15 @@ export function PlayerDock({
             aria-label="Progreso de la canción"
             aria-valuemin={0}
             aria-valuemax={totalSec}
-            aria-valuenow={currentTimeSec}
+            aria-valuenow={Math.floor(currentTimeSec)}
             tabIndex={0}
             onClick={handleBarSeek}
           >
             <div className="bar-fill" style={{ width: `${progressPct}%` }} />
           </div>
-          <span className="time-label time-label--end">{formatTime(totalSec)}</span>
+          <span className="time-label time-label--end">
+            {totalSec > 0 ? formatTime(totalSec) : "--:--"}
+          </span>
         </div>
       </div>
 
@@ -215,11 +205,12 @@ export function PlayerDock({
         <button
           type="button"
           className="dock-icon-btn"
-          aria-label={isFullscreen ? "Salir de pantalla completa" : "Pantalla completa"}
-          onClick={() => void toggleFullscreen()}
+          title="Letras en pantalla completa"
+          aria-label="Letras en pantalla completa"
+          onClick={onOpenFullscreenLyrics}
         >
           <span className="material-symbol" style={{ fontSize: 18 }}>
-            {isFullscreen ? "close_fullscreen" : "open_in_full"}
+            open_in_full
           </span>
         </button>
       </div>

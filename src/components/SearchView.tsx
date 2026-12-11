@@ -16,6 +16,7 @@ interface SearchViewProps {
   loading: boolean;
   error: string | null;
   currentTrackId: string;
+  activeMenuTrackId: string | null;
   onPlayTrack: (track: Track) => void;
   onOpenBrowseItem: (item: PlaylistItem) => void;
   onOpenTrackMenu: (event: React.MouseEvent, track: Track) => void;
@@ -39,6 +40,7 @@ export function SearchView({
   loading,
   error,
   currentTrackId,
+  activeMenuTrackId,
   onPlayTrack,
   onOpenBrowseItem,
   onOpenTrackMenu,
@@ -89,13 +91,17 @@ export function SearchView({
     <div className="search-songs-card">
       {items.map((track) => {
         const isActive = track.id === currentTrackId;
+        const isMenuOpen = track.id === activeMenuTrackId;
         return (
           <div
             key={track.id}
             role="button"
             tabIndex={0}
-            className={`track-row ${isActive ? "track-row--active" : ""}`}
+            className={`track-row ${isActive ? "track-row--active" : ""} ${
+              isMenuOpen ? "track-row--menu-open" : ""
+            }`}
             onClick={() => onPlayTrack(track)}
+            onMouseDown={() => onPrefetchTrack?.(track)}
             onMouseEnter={() => onPrefetchTrack?.(track)}
             onMouseLeave={() => onCancelPrefetch?.()}
             onKeyDown={(e) => {
@@ -131,9 +137,11 @@ export function SearchView({
             </div>
 
             <div className="track-row__actions">
-              <span className="track-row__duration">
-                {formatTime(track.durationSec)}
-              </span>
+              {track.durationSec > 0 && (
+                <span className="track-row__duration">
+                  {formatTime(track.durationSec)}
+                </span>
+              )}
               <button
                 type="button"
                 className="track-more-btn"
