@@ -4,10 +4,8 @@ use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::webview::{Cookie, PageLoadEvent, WebviewWindow, WebviewWindowBuilder};
+use tauri::webview::{Cookie, WebviewWindow, WebviewWindowBuilder};
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl};
 
 const LOGIN_WINDOW_LABEL: &str = "ytm-login";
@@ -229,15 +227,7 @@ async fn fetch_ytm_account(cookie_header: &str, sapisid: &str) -> YtmAccount {
     }
 }
 
-fn try_capture_cookies(
-    window: &WebviewWindow,
-    app_handle: &AppHandle,
-    captured: &Arc<AtomicBool>,
-) -> bool {
-    if captured.load(Ordering::SeqCst) {
-        return true;
-    }
-
+fn collect_youtube_cookies(window: &WebviewWindow) -> Vec<Cookie<'static>> {
     let mut cookie_map: HashMap<String, Cookie<'static>> = HashMap::new();
     for origin in ["https://www.youtube.com", YTM_ORIGIN] {
         if let Ok(url) = Url::parse(origin) {
@@ -254,58 +244,23 @@ fn try_capture_cookies(
         }
     }
 
-    let cookies: Vec<Cookie<'static>> = cookie_map.into_values().collect();
-    let sapisid = cookies
-        .iter()
-        .find(|c| {
-            matches!(
-                c.name(),
-                "SAPISID" | "__Secure-3PAPISID" | "__Secure-1PAPISID"
-            )
-        })
-        .map(|c| c.value().to_string());
-
-    let Some(sapisid_value) = sapisid else {
-        return false;
-    };
-
-    if captured.swap(true, Ordering::SeqCst) {
-        return true;
-    }
-
-    let cookie_header = cookies
-        .iter()
-        .map(|c| format!("{}={}", c.name(), c.value()))
-        .collect::<Vec<_>>()
-        .join("; ");
-
-    if let Ok(c_path) = cookies_file(app_handle) {
-        if let Err(err) = write_netscape_cookies(&c_path, &cookies) {
-            eprintln!("[Soniq auth] {err}");
-        }
-    }
-
-    let _ = window.close();
-
-    let app_clone = app_handle.clone();
-    tauri::async_runtime::spawn(async move {
-        let account = fetch_ytm_account(&cookie_header, &sapisid_value).await;
-        let session = StoredSession {
-            cookie_header,
-            sapisid: sapisid_value,
-            account: account.clone(),
-        };
-        if let Ok(s_path) = session_file(&app_clone) {
-            if let Ok(json_str) = serde_json::to_string_pretty(&session) {
-                if let Err(err) = fs::write(s_path, json_str) {
-                    eprintln!("[Soniq auth] Error guardando sesión: {err}");
+    if cookie_map.is_empty() {
+        match window.cookies() {
+            Ok(all) => {
+                for cookie in all {
+                    let domain = cookie.domain().unwrap_or("");
+                    if domain.contains("youtube.com") {
+                        cookie_map.insert(cookie.name().to_string(), cookie);
+                    }
                 }
             }
+            Err(err) => {
+                eprintln!("[Soniq auth] Error leyendo store de cookies: {err}");
+            }
         }
-        let _ = app_clone.emit("ytm-auth-changed", account);
-    });
+    }
 
-    true
+    cookie_map.into_values().collect()
 }
 
 #[tauri::command]
@@ -332,8 +287,6 @@ pub async fn open_ytm_login(
     };
 
     let login_url = Url::parse(raw_url).map_err(|e| format!("URL inválida: {e}"))?;
-    let captured = Arc::new(AtomicBool::new(false));
-    let app_handle = app.clone();
 
     WebviewWindowBuilder::new(&app, LOGIN_WINDOW_LABEL, WebviewUrl::External(login_url))
         .title("Iniciar sesión con Google — Soniq")
@@ -342,29 +295,6 @@ pub async fn open_ytm_login(
         .decorations(true)
         .visible(true)
         .focused(true)
-        .on_page_load(move |window, payload| {
-            if payload.event() != PageLoadEvent::Finished {
-                return;
-            }
-            if payload.url().host_str() != Some("music.youtube.com") {
-                return;
-            }
-            if try_capture_cookies(&window, &app_handle, &captured) {
-                return;
-            }
-
-            let app_retry = app_handle.clone();
-            let captured_retry = Arc::clone(&captured);
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(1000)).await;
-                if captured_retry.load(Ordering::SeqCst) {
-                    return;
-                }
-                if let Some(login_win) = app_retry.get_webview_window(LOGIN_WINDOW_LABEL) {
-                    let _ = try_capture_cookies(&login_win, &app_retry, &captured_retry);
-                }
-            });
-        })
         .build()
         .map_err(|e| {
             let msg = format!("No se pudo abrir la ventana de Google: {e}");
@@ -372,11 +302,79 @@ pub async fn open_ytm_login(
             msg
         })?;
 
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(900)).await;
+
+            let Some(login_win) = app_handle.get_webview_window(LOGIN_WINDOW_LABEL) else {
+                break;
+            };
+
+            let Ok(current_url) = login_win.url() else {
+                continue;
+            };
+
+            if current_url.host_str() != Some("music.youtube.com") {
+                continue;
+            }
+
+            let cookies = collect_youtube_cookies(&login_win);
+            let sapisid = cookies
+                .iter()
+                .find(|c| {
+                    matches!(
+                        c.name(),
+                        "SAPISID" | "__Secure-3PAPISID" | "__Secure-1PAPISID"
+                    )
+                })
+                .map(|c| c.value().to_string());
+
+            let Some(sapisid_value) = sapisid else {
+                continue;
+            };
+
+            eprintln!("[Soniq auth] Sesión de YouTube Music detectada ({} cookies).", cookies.len());
+
+            let cookie_header = cookies
+                .iter()
+                .map(|c| format!("{}={}", c.name(), c.value()))
+                .collect::<Vec<_>>()
+                .join("; ");
+
+            if let Ok(c_path) = cookies_file(&app_handle) {
+                if let Err(err) = write_netscape_cookies(&c_path, &cookies) {
+                    eprintln!("[Soniq auth] {err}");
+                }
+            }
+
+            let _ = login_win.close();
+
+            let account = fetch_ytm_account(&cookie_header, &sapisid_value).await;
+            eprintln!("[Soniq auth] Cuenta obtenida: {}", account.name);
+
+            let session = StoredSession {
+                cookie_header,
+                sapisid: sapisid_value,
+                account: account.clone(),
+            };
+            if let Ok(s_path) = session_file(&app_handle) {
+                if let Ok(json_str) = serde_json::to_string_pretty(&session) {
+                    if let Err(err) = fs::write(s_path, json_str) {
+                        eprintln!("[Soniq auth] Error guardando sesión: {err}");
+                    }
+                }
+            }
+            let _ = app_handle.emit("ytm-auth-changed", account);
+            break;
+        }
+    });
+
     Ok(())
 }
 
 #[tauri::command]
-pub fn logout_ytm(app: AppHandle) -> Result<YtmAccount, String> {
+pub async fn logout_ytm(app: AppHandle) -> Result<YtmAccount, String> {
     if let Ok(s_path) = session_file(&app) {
         if s_path.exists() {
             let _ = fs::remove_file(s_path);
