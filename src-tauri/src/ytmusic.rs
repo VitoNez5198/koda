@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, State, Url};
 use tokio::process::Command;
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -13,6 +13,26 @@ const STREAM_TTL: Duration = Duration::from_secs(25 * 60);
 #[derive(Default)]
 pub struct StreamCache {
     entries: Mutex<HashMap<(String, String), (String, Instant)>>,
+}
+
+#[derive(Default)]
+pub struct LyricsCache {
+    entries: Mutex<HashMap<String, YtmLyricsResult>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YtmLyricLine {
+    pub time_sec: f64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YtmLyricsResult {
+    pub synced: bool,
+    pub source: String,
+    pub lines: Vec<YtmLyricLine>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -402,6 +422,66 @@ fn normalize_browse_id(raw: &str) -> String {
     }
 }
 
+fn parse_two_row_track(renderer: &Value, default_playlist: &str) -> Option<YtmTrack> {
+    let nav = renderer.get("navigationEndpoint");
+    let video_id = nav
+        .and_then(|n| n.get("watchEndpoint"))
+        .and_then(|w| w.get("videoId"))
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            renderer
+                .get("thumbnailOverlay")
+                .and_then(|o| o.get("musicItemThumbnailOverlayRenderer"))
+                .and_then(|m| m.get("content"))
+                .and_then(|c| c.get("musicPlayButtonRenderer"))
+                .and_then(|p| p.get("playNavigationEndpoint"))
+                .and_then(|n| n.get("watchEndpoint"))
+                .and_then(|w| w.get("videoId"))
+                .and_then(|v| v.as_str())
+        })?
+        .to_string();
+
+    let title = renderer.get("title").and_then(extract_runs_text)?;
+    let subtitle = renderer
+        .get("subtitle")
+        .and_then(extract_runs_text)
+        .unwrap_or_else(|| "YouTube Music".to_string());
+
+    let segments: Vec<&str> = subtitle
+        .split(['•', '·'])
+        .map(|s| s.trim())
+        .filter(|s| {
+            !s.is_empty()
+                && *s != "Canción"
+                && *s != "Song"
+                && *s != "Video"
+                && *s != "Sencillo"
+                && *s != "Single"
+        })
+        .collect();
+
+    let artist = segments
+        .first()
+        .copied()
+        .unwrap_or("YouTube Music")
+        .to_string();
+    let album = segments.get(1).copied().unwrap_or("").to_string();
+    let thumbnail_url = renderer
+        .get("thumbnailRenderer")
+        .and_then(extract_best_thumbnail);
+
+    Some(YtmTrack {
+        id: video_id.clone(),
+        video_id,
+        title,
+        artist,
+        album,
+        duration_sec: 180,
+        thumbnail_url,
+        playlist_name: default_playlist.to_string(),
+    })
+}
+
 fn parse_two_row_card(renderer: &Value, default_category: &str) -> Option<YtmCard> {
     let title = renderer.get("title").and_then(extract_runs_text)?;
     let subtitle = renderer
@@ -601,7 +681,7 @@ pub async fn get_ytm_home(app: AppHandle) -> Result<YtmHomeResult, String> {
         if let Some(track) = parse_list_item_track(item, "Inicio") {
             if seen_tracks.insert(track.video_id.clone()) {
                 quick_picks.push(track);
-                if quick_picks.len() >= 8 {
+                if quick_picks.len() >= 10 {
                     break;
                 }
             }
@@ -614,12 +694,47 @@ pub async fn get_ytm_home(app: AppHandle) -> Result<YtmHomeResult, String> {
     collect_keyed_objects(&json_val, "musicTwoRowItemRenderer", &mut two_rows);
 
     for item in two_rows {
-        if let Some(card) = parse_two_row_card(item, "mix") {
-            if seen_cards.insert(card.browse_id.clone()) {
-                mixes.push(card);
-                if mixes.len() >= 8 {
-                    break;
+        if quick_picks.len() < 10 {
+            if let Some(track) = parse_two_row_track(item, "Inicio") {
+                if seen_tracks.insert(track.video_id.clone()) {
+                    quick_picks.push(track);
                 }
+            }
+        }
+
+        if mixes.len() < 8 {
+            if let Some(card) = parse_two_row_card(item, "mix") {
+                if seen_cards.insert(card.browse_id.clone()) {
+                    mixes.push(card);
+                }
+            }
+        }
+    }
+
+    if quick_picks.len() < 4 && auth::load_session(&app).is_some() {
+        for fallback_browse in ["FEmusic_history", "VLLM"] {
+            if let Ok(extra_val) =
+                innertube_post(&app, "browse", json!({ "browseId": fallback_browse })).await
+            {
+                let mut extra_items = Vec::new();
+                collect_keyed_objects(
+                    &extra_val,
+                    "musicResponsiveListItemRenderer",
+                    &mut extra_items,
+                );
+                for item in extra_items {
+                    if let Some(track) = parse_list_item_track(item, "Tu cuenta") {
+                        if seen_tracks.insert(track.video_id.clone()) {
+                            quick_picks.push(track);
+                            if quick_picks.len() >= 10 {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if quick_picks.len() >= 6 {
+                break;
             }
         }
     }
@@ -931,4 +1046,262 @@ pub async fn resolve_audio_stream(
     }
 
     Ok(ResolvedStream { url, quality_label })
+}
+
+fn clean_track_title(title: &str) -> String {
+    let mut out = String::new();
+    let mut depth_round = 0usize;
+    let mut depth_square = 0usize;
+    for ch in title.chars() {
+        match ch {
+            '(' => depth_round += 1,
+            ')' => depth_round = depth_round.saturating_sub(1),
+            '[' => depth_square += 1,
+            ']' => depth_square = depth_square.saturating_sub(1),
+            _ if depth_round == 0 && depth_square == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    let cleaned = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
+        title.trim().to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn parse_lrc_timestamp(tag: &str) -> Option<f64> {
+    let (mins_str, rest) = tag.split_once(':')?;
+    let mins: f64 = mins_str.trim().parse().ok()?;
+    let secs: f64 = rest.trim().parse().ok()?;
+    Some((mins * 60.0) + secs)
+}
+
+fn parse_lrc(lrc: &str) -> Vec<YtmLyricLine> {
+    let mut lines = Vec::new();
+    for raw_line in lrc.lines() {
+        let mut rest = raw_line.trim();
+        let mut timestamps = Vec::new();
+
+        while rest.starts_with('[') {
+            if let Some(end) = rest.find(']') {
+                let tag = &rest[1..end];
+                if let Some(ts) = parse_lrc_timestamp(tag) {
+                    timestamps.push(ts);
+                }
+                rest = rest[end + 1..].trim();
+            } else {
+                break;
+            }
+        }
+
+        if timestamps.is_empty() || rest.is_empty() {
+            continue;
+        }
+
+        for ts in timestamps {
+            lines.push(YtmLyricLine {
+                time_sec: ts,
+                text: rest.to_string(),
+            });
+        }
+    }
+
+    lines.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    lines
+}
+
+fn parse_lrclib_entry(item: &Value) -> Option<YtmLyricsResult> {
+    if let Some(synced_str) = item.get("syncedLyrics").and_then(|v| v.as_str()) {
+        let lines = parse_lrc(synced_str);
+        if !lines.is_empty() {
+            return Some(YtmLyricsResult {
+                synced: true,
+                source: "Letras sincronizadas · LRCLIB".to_string(),
+                lines,
+            });
+        }
+    }
+
+    if let Some(plain_str) = item.get("plainLyrics").and_then(|v| v.as_str()) {
+        let lines: Vec<YtmLyricLine> = plain_str
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .map(|l| YtmLyricLine {
+                time_sec: 0.0,
+                text: l.to_string(),
+            })
+            .collect();
+        if !lines.is_empty() {
+            return Some(YtmLyricsResult {
+                synced: false,
+                source: "Letra · LRCLIB".to_string(),
+                lines,
+            });
+        }
+    }
+
+    None
+}
+
+async fn fetch_lrclib_lyrics(title: &str, artist: &str, duration_sec: Option<u64>) -> Option<YtmLyricsResult> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .user_agent("Soniq/0.1.0 (Desktop YouTube Music Client)")
+        .build()
+        .ok()?;
+
+    let primary_artist = artist.split([',', '&']).next().unwrap_or(artist).trim();
+    let cleaned_title = clean_track_title(title);
+
+    for candidate_title in [title.trim(), cleaned_title.as_str()] {
+        if candidate_title.is_empty() {
+            continue;
+        }
+        let mut params = vec![
+            ("track_name", candidate_title.to_string()),
+            ("artist_name", primary_artist.to_string()),
+        ];
+        if let Some(dur) = duration_sec {
+            if dur > 0 {
+                params.push(("duration", dur.to_string()));
+            }
+        }
+
+        if let Ok(url) = Url::parse_with_params("https://lrclib.net/api/get", &params) {
+            if let Ok(resp) = client.get(url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<Value>().await {
+                        if let Some(parsed) = parse_lrclib_entry(&val) {
+                            return Some(parsed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let search_q = format!("{cleaned_title} {primary_artist}");
+    if let Ok(url) = Url::parse_with_params("https://lrclib.net/api/search", &[("q", search_q.trim())]) {
+        if let Ok(resp) = client.get(url).send().await {
+        if resp.status().is_success() {
+            if let Ok(Value::Array(items)) = resp.json::<Value>().await {
+                for item in &items {
+                    if item
+                        .get("syncedLyrics")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| !s.trim().is_empty())
+                    {
+                        if let Some(parsed) = parse_lrclib_entry(item) {
+                            return Some(parsed);
+                        }
+                    }
+                }
+                    for item in &items {
+                        if let Some(parsed) = parse_lrclib_entry(item) {
+                            return Some(parsed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn find_lyrics_browse_id(val: &Value) -> Option<String> {
+    match val {
+        Value::Object(map) => {
+            if let Some(id) = map.get("browseId").and_then(|v| v.as_str()) {
+                if id.starts_with("MPLYt") {
+                    return Some(id.to_string());
+                }
+            }
+            for child in map.values() {
+                if let Some(found) = find_lyrics_browse_id(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                if let Some(found) = find_lyrics_browse_id(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+async fn fetch_ytm_lyrics(app: &AppHandle, video_id: &str) -> Option<YtmLyricsResult> {
+    let next_val = innertube_post(app, "next", json!({ "videoId": video_id }))
+        .await
+        .ok()?;
+    let lyrics_id = find_lyrics_browse_id(&next_val)?;
+    let browse_val = innertube_post(app, "browse", json!({ "browseId": lyrics_id }))
+        .await
+        .ok()?;
+
+    let mut shelves = Vec::new();
+    collect_keyed_objects(&browse_val, "musicDescriptionShelfRenderer", &mut shelves);
+    for shelf in shelves {
+        if let Some(text) = shelf.get("description").and_then(extract_runs_text) {
+            let lines: Vec<YtmLyricLine> = text
+                .lines()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .map(|l| YtmLyricLine {
+                    time_sec: 0.0,
+                    text: l.to_string(),
+                })
+                .collect();
+            if !lines.is_empty() {
+                return Some(YtmLyricsResult {
+                    synced: false,
+                    source: "Letra · YouTube Music".to_string(),
+                    lines,
+                });
+            }
+        }
+    }
+
+    None
+}
+
+#[tauri::command]
+pub async fn get_lyrics(
+    app: AppHandle,
+    state: State<'_, LyricsCache>,
+    video_id: String,
+    title: String,
+    artist: String,
+    duration_sec: Option<u64>,
+) -> Result<YtmLyricsResult, String> {
+    if let Ok(guard) = state.entries.lock() {
+        if let Some(cached) = guard.get(&video_id) {
+            return Ok(cached.clone());
+        }
+    }
+
+    let result = match fetch_lrclib_lyrics(&title, &artist, duration_sec).await {
+        Some(res) => res,
+        None => fetch_ytm_lyrics(&app, &video_id)
+            .await
+            .unwrap_or(YtmLyricsResult {
+                synced: false,
+                source: "Sin letra disponible".to_string(),
+                lines: Vec::new(),
+            }),
+    };
+
+    if let Ok(mut guard) = state.entries.lock() {
+        guard.insert(video_id, result.clone());
+    }
+
+    Ok(result)
 }

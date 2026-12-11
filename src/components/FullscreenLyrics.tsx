@@ -1,0 +1,297 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useEffect, useRef, useState } from "react";
+import { LyricLine, Track, formatTime } from "../data/mockLibrary";
+
+interface FullscreenLyricsProps {
+  currentTrack: Track;
+  isPlaying: boolean;
+  audioLoading: boolean;
+  currentTimeSec: number;
+  durationSec: number;
+  isLiked: boolean;
+  lyrics: LyricLine[];
+  lyricsSynced: boolean;
+  lyricsSource: string;
+  lyricsLoading: boolean;
+  onClose: () => void;
+  onTogglePlay: () => void;
+  onPrev: () => void;
+  onNext: () => void;
+  onSeek: (sec: number) => void;
+  onToggleLike: () => void;
+}
+
+export function FullscreenLyrics({
+  currentTrack,
+  isPlaying,
+  audioLoading,
+  currentTimeSec,
+  durationSec,
+  isLiked,
+  lyrics,
+  lyricsSynced,
+  lyricsSource,
+  lyricsLoading,
+  onClose,
+  onTogglePlay,
+  onPrev,
+  onNext,
+  onSeek,
+  onToggleLike,
+}: FullscreenLyricsProps) {
+  const activeLineRef = useRef<HTMLButtonElement | null>(null);
+  const [winFullscreen, setWinFullscreen] = useState(false);
+
+  const totalSec = durationSec > 0 ? durationSec : currentTrack.durationSec;
+  const progressPct =
+    totalSec > 0 ? Math.min(100, Math.max(0, (currentTimeSec / totalSec) * 100)) : 0;
+
+  const activeLyricIndex =
+    lyrics.length === 0 || !lyricsSynced
+      ? -1
+      : lyrics.reduce((best, line, idx) => {
+          if (currentTimeSec + 0.15 >= line.timeSec) return idx;
+          return best;
+        }, -1);
+
+  useEffect(() => {
+    try {
+      const win = getCurrentWindow();
+      void win.isFullscreen().then(setWinFullscreen).catch(() => {});
+    } catch {
+      // Ejecutando fuera de Tauri
+    }
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
+  useEffect(() => {
+    if (activeLyricIndex < 0) return;
+    activeLineRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "center",
+    });
+  }, [activeLyricIndex, currentTrack.id]);
+
+  const handleBarSeek = (event: React.MouseEvent<HTMLDivElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+    onSeek(Math.round(ratio * totalSec));
+  };
+
+  const toggleNativeFullscreen = async () => {
+    try {
+      const win = getCurrentWindow();
+      const next = !(await win.isFullscreen());
+      await win.setFullscreen(next);
+      setWinFullscreen(next);
+    } catch {
+      setWinFullscreen((prev) => !prev);
+    }
+  };
+
+  return (
+    <div className="fs-lyrics-overlay" role="dialog" aria-modal="true" aria-label="Letras en pantalla completa">
+      <div
+        className="fs-lyrics-bg"
+        aria-hidden="true"
+        style={
+          currentTrack.thumbnailUrl
+            ? {
+                backgroundImage: `url("${currentTrack.thumbnailUrl}")`,
+                backgroundSize: "cover",
+                backgroundPosition: "center",
+              }
+            : { background: currentTrack.coverGradient }
+        }
+      />
+      <div className="fs-lyrics-scrim" aria-hidden="true" />
+
+      <div className="fs-lyrics-topbar" data-tauri-drag-region>
+        <div className="fs-lyrics-badge">
+          <span className="status-dot" />
+          <span>{lyricsSynced ? "LETRAS SINCRONIZADAS" : "LETRA DE LA CANCIÓN"}</span>
+        </div>
+
+        <div className="fs-lyrics-top-actions">
+          <button
+            type="button"
+            className="secondary-pill-btn fs-top-btn"
+            onClick={() => void toggleNativeFullscreen()}
+          >
+            <span className="material-symbol" style={{ fontSize: 16 }}>
+              {winFullscreen ? "close_fullscreen" : "fullscreen"}
+            </span>
+            <span>{winFullscreen ? "Salir de pantalla completa" : "Maximizar ventana"}</span>
+          </button>
+
+          <button
+            type="button"
+            className="circle-btn"
+            aria-label="Cerrar letras en pantalla completa"
+            title="Cerrar (Esc)"
+            onClick={onClose}
+          >
+            <span className="material-symbol" style={{ fontSize: 18 }}>
+              close
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <div className="fs-lyrics-grid">
+        <section className="fs-lyrics-track-card">
+          <div
+            className="fs-lyrics-cover"
+            style={{ background: currentTrack.coverGradient }}
+          >
+            {currentTrack.thumbnailUrl && (
+              <img
+                src={currentTrack.thumbnailUrl}
+                alt={currentTrack.title}
+                className="cover-img"
+                referrerPolicy="no-referrer"
+              />
+            )}
+          </div>
+
+          <div className="fs-lyrics-meta-row">
+            <div style={{ minWidth: 0 }}>
+              <h1 className="fs-lyrics-title">{currentTrack.title}</h1>
+              <div className="fs-lyrics-artist">{currentTrack.artist}</div>
+            </div>
+
+            <button
+              type="button"
+              className={`like-btn ${isLiked ? "like-btn--active" : ""}`}
+              aria-label={isLiked ? "Quitar de Me gusta" : "Guardar en Me gusta"}
+              onClick={onToggleLike}
+            >
+              <span
+                className={`material-symbol ${isLiked ? "material-symbol--filled" : ""}`}
+                style={{ fontSize: 24 }}
+              >
+                favorite
+              </span>
+            </button>
+          </div>
+
+          <div className="progress-row" style={{ width: "100%" }}>
+            <span className="time-label">{formatTime(currentTimeSec)}</span>
+            <div
+              className="bar-track"
+              role="slider"
+              aria-label="Progreso"
+              aria-valuemin={0}
+              aria-valuemax={totalSec}
+              aria-valuenow={Math.floor(currentTimeSec)}
+              tabIndex={0}
+              onClick={handleBarSeek}
+            >
+              <div className="bar-fill" style={{ width: `${progressPct}%` }} />
+            </div>
+            <span className="time-label time-label--end">{formatTime(totalSec)}</span>
+          </div>
+
+          <div className="dock-controls">
+            <button
+              type="button"
+              className="dock-icon-btn dock-icon-btn--main"
+              aria-label="Anterior"
+              onClick={onPrev}
+            >
+              <span className="material-symbol material-symbol--filled" style={{ fontSize: 28 }}>
+                skip_previous
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="dock-play-btn"
+              style={{ width: 52, height: 52 }}
+              aria-label={isPlaying ? "Pausar" : "Reproducir"}
+              onClick={onTogglePlay}
+            >
+              <span
+                className={`material-symbol ${
+                  audioLoading ? "spin-icon" : "material-symbol--filled"
+                }`}
+                style={{ fontSize: 28 }}
+              >
+                {audioLoading ? "progress_activity" : isPlaying ? "pause" : "play_arrow"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="dock-icon-btn dock-icon-btn--main"
+              aria-label="Siguiente"
+              onClick={onNext}
+            >
+              <span className="material-symbol material-symbol--filled" style={{ fontSize: 28 }}>
+                skip_next
+              </span>
+            </button>
+          </div>
+
+          <div className="fs-lyrics-source">
+            {lyricsSource || "YouTube Music"}
+          </div>
+        </section>
+
+        <section className="fs-lyrics-stage scroller" aria-label="Versos">
+          {lyricsLoading ? (
+            <div className="fs-lyrics-empty">
+              <span className="material-symbol spin-icon" style={{ fontSize: 32 }}>
+                progress_activity
+              </span>
+              <p>Cargando letras sincronizadas…</p>
+            </div>
+          ) : lyrics.length === 0 ? (
+            <div className="fs-lyrics-empty">
+              <span className="material-symbol" style={{ fontSize: 36 }}>
+                lyrics
+              </span>
+              <p>Esta pista no tiene letra disponible.</p>
+            </div>
+          ) : (
+            <div className="fs-lyrics-lines">
+              {lyrics.map((line, idx) => {
+                const isActive = idx === activeLyricIndex;
+                const isPast = activeLyricIndex >= 0 && idx < activeLyricIndex;
+                return (
+                  <button
+                    key={`${line.timeSec}-${idx}`}
+                    ref={isActive ? activeLineRef : null}
+                    type="button"
+                    disabled={!lyricsSynced}
+                    onClick={() => {
+                      if (lyricsSynced) onSeek(line.timeSec);
+                    }}
+                    className={`fs-lyrics-line ${
+                      isActive
+                        ? "fs-lyrics-line--active"
+                        : isPast
+                          ? "fs-lyrics-line--past"
+                          : ""
+                    }`}
+                  >
+                    {line.text}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

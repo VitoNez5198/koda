@@ -1,13 +1,20 @@
-import { useState } from "react";
-import { Track, formatTime } from "../data/mockLibrary";
+import { useEffect, useRef, useState } from "react";
+import { LyricLine, Track, formatTime } from "../data/mockLibrary";
 
 interface NowPlayingPanelProps {
   currentTrack: Track;
   currentTimeSec: number;
   isLiked: boolean;
   onToggleLike: () => void;
+  lyrics: LyricLine[];
+  lyricsSynced: boolean;
+  lyricsSource: string;
+  lyricsLoading: boolean;
+  onSeek: (sec: number) => void;
+  onOpenFullscreenLyrics: () => void;
   queue: Track[];
   onSelectTrack: (track: Track) => void;
+  onClearQueue: () => void;
   onOpenQueueTrackMenu: (event: React.MouseEvent, track: Track) => void;
 }
 
@@ -16,16 +23,35 @@ export function NowPlayingPanel({
   currentTimeSec,
   isLiked,
   onToggleLike,
+  lyrics,
+  lyricsSynced,
+  lyricsSource,
+  lyricsLoading,
+  onSeek,
+  onOpenFullscreenLyrics,
   queue,
   onSelectTrack,
+  onClearQueue,
   onOpenQueueTrackMenu,
 }: NowPlayingPanelProps) {
   const [activeTab, setActiveTab] = useState<"lyrics" | "queue">("lyrics");
+  const activeLineRef = useRef<HTMLParagraphElement | null>(null);
 
-  const activeLyricIndex = currentTrack.lyrics.reduce((best, line, idx) => {
-    if (currentTimeSec >= line.timeSec) return idx;
-    return best;
-  }, 0);
+  const activeLyricIndex =
+    lyrics.length === 0 || !lyricsSynced
+      ? -1
+      : lyrics.reduce((best, line, idx) => {
+          if (currentTimeSec + 0.15 >= line.timeSec) return idx;
+          return best;
+        }, -1);
+
+  useEffect(() => {
+    if (activeTab !== "lyrics" || activeLyricIndex < 0) return;
+    activeLineRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "center",
+    });
+  }, [activeLyricIndex, activeTab, currentTrack.id]);
 
   return (
     <aside className="glass-pane now-pane" aria-label="Reproduciendo ahora">
@@ -97,93 +123,155 @@ export function NowPlayingPanel({
         {activeTab === "lyrics" ? (
           <>
             <div className="lyrics-scroll scroller">
-              {currentTrack.lyrics.map((line, idx) => {
-                const isActive = idx === activeLyricIndex;
-                const isUpcoming = idx === activeLyricIndex + 1;
-                return (
-                  <p
-                    key={`${line.timeSec}-${idx}`}
-                    className={`lyric-line ${
-                      isActive
-                        ? "lyric-line--active"
-                        : isUpcoming
-                          ? "lyric-line--upcoming"
-                          : ""
-                    }`}
-                  >
-                    {line.text}
-                  </p>
-                );
-              })}
+              {lyricsLoading ? (
+                <div className="panel-empty-hint">
+                  <span className="material-symbol spin-icon" style={{ fontSize: 20 }}>
+                    progress_activity
+                  </span>
+                  <span>Buscando letras…</span>
+                </div>
+              ) : lyrics.length === 0 ? (
+                <div className="panel-empty-hint">
+                  <span className="material-symbol" style={{ fontSize: 22 }}>
+                    lyrics
+                  </span>
+                  <span>No encontramos letra para esta pista.</span>
+                </div>
+              ) : (
+                lyrics.map((line, idx) => {
+                  const isActive = idx === activeLyricIndex;
+                  const isUpcoming =
+                    activeLyricIndex >= 0 ? idx === activeLyricIndex + 1 : true;
+                  return (
+                    <p
+                      key={`${line.timeSec}-${idx}`}
+                      ref={isActive ? activeLineRef : null}
+                      onClick={() => {
+                        if (lyricsSynced) onSeek(line.timeSec);
+                      }}
+                      className={`lyric-line ${
+                        isActive
+                          ? "lyric-line--active"
+                          : isUpcoming
+                            ? "lyric-line--upcoming"
+                            : ""
+                      } ${lyricsSynced ? "lyric-line--clickable" : ""}`}
+                    >
+                      {line.text}
+                    </p>
+                  );
+                })
+              )}
             </div>
-            <div className="lyrics-footer">Letras sincronizadas · YouTube Music</div>
+
+            <div className="lyrics-footer-row">
+              <span className="lyrics-footer">
+                {lyricsSource || "Letras · YouTube Music"}
+              </span>
+              <button
+                type="button"
+                className="lyrics-action-btn"
+                title="Abrir letras en pantalla completa"
+                onClick={onOpenFullscreenLyrics}
+              >
+                <span className="material-symbol" style={{ fontSize: 15 }}>
+                  open_in_full
+                </span>
+                <span>Pantalla completa</span>
+              </button>
+            </div>
           </>
         ) : (
           <>
             <div className="queue-list scroller">
-              {queue.map((track, idx) => {
-                const isCurrent = track.id === currentTrack.id;
-                return (
-                  <div
-                    key={`${track.id}-${idx}`}
-                    role="button"
-                    tabIndex={0}
-                    className={`queue-item ${isCurrent ? "queue-item--active" : ""}`}
-                    onClick={() => onSelectTrack(track)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        onSelectTrack(track);
-                      }
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      onOpenQueueTrackMenu(e, track);
-                    }}
-                  >
+              {queue.length === 0 ? (
+                <div className="panel-empty-hint">
+                  <span className="material-symbol" style={{ fontSize: 22 }}>
+                    queue_music
+                  </span>
+                  <span>La cola de reproducción está vacía.</span>
+                </div>
+              ) : (
+                queue.map((track, idx) => {
+                  const isCurrent = track.id === currentTrack.id;
+                  return (
                     <div
-                      className="queue-item__cover"
-                      style={{ background: track.coverGradient }}
+                      key={`${track.id}-${idx}`}
+                      role="button"
+                      tabIndex={0}
+                      className={`queue-item ${isCurrent ? "queue-item--active" : ""}`}
+                      onClick={() => onSelectTrack(track)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onSelectTrack(track);
+                        }
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onOpenQueueTrackMenu(e, track);
+                      }}
                     >
-                      {track.thumbnailUrl && (
-                        <img
-                          src={track.thumbnailUrl}
-                          alt=""
-                          className="cover-img"
-                          referrerPolicy="no-referrer"
-                        />
-                      )}
-                    </div>
-                    <div className="queue-item__meta">
-                      <div className="queue-item__title">{track.title}</div>
-                      <div className="queue-item__artist">{track.artist}</div>
-                    </div>
-                    <div className="track-row__actions">
-                      <span className="track-row__duration">
-                        {formatTime(track.durationSec)}
-                      </span>
-                      <button
-                        type="button"
-                        className="track-more-btn"
-                        aria-label={`Opciones para ${track.title}`}
-                        title="Más opciones"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenQueueTrackMenu(e, track);
-                        }}
+                      <div
+                        className="queue-item__cover"
+                        style={{ background: track.coverGradient }}
                       >
-                        <span className="material-symbol" style={{ fontSize: 16 }}>
-                          more_horiz
+                        {track.thumbnailUrl && (
+                          <img
+                            src={track.thumbnailUrl}
+                            alt=""
+                            className="cover-img"
+                            referrerPolicy="no-referrer"
+                          />
+                        )}
+                      </div>
+                      <div className="queue-item__meta">
+                        <div className="queue-item__title">{track.title}</div>
+                        <div className="queue-item__artist">{track.artist}</div>
+                      </div>
+                      <div className="track-row__actions">
+                        <span className="track-row__duration">
+                          {formatTime(track.durationSec)}
                         </span>
-                      </button>
+                        <button
+                          type="button"
+                          className="track-more-btn"
+                          aria-label={`Opciones para ${track.title}`}
+                          title="Más opciones"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenQueueTrackMenu(e, track);
+                          }}
+                        >
+                          <span className="material-symbol" style={{ fontSize: 16 }}>
+                            more_horiz
+                          </span>
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
-            <div className="lyrics-footer">
-              {queue.length} {queue.length === 1 ? "pista" : "pistas"} en la cola
+
+            <div className="lyrics-footer-row">
+              <span className="lyrics-footer">
+                {queue.length} {queue.length === 1 ? "pista" : "pistas"} en la cola
+              </span>
+              {queue.length > 0 && (
+                <button
+                  type="button"
+                  className="queue-clear-btn"
+                  title="Vaciar cola de reproducción"
+                  onClick={onClearQueue}
+                >
+                  <span className="material-symbol" style={{ fontSize: 15 }}>
+                    delete_sweep
+                  </span>
+                  <span>Limpiar</span>
+                </button>
+              )}
             </div>
           </>
         )}

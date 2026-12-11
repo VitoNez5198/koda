@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FullscreenLyrics } from "./components/FullscreenLyrics";
 import { HomeView } from "./components/HomeView";
 import { LibraryFilter, LibrarySidebar } from "./components/LibrarySidebar";
 import { NowPlayingPanel } from "./components/NowPlayingPanel";
@@ -11,6 +12,7 @@ import { TrackContextMenu } from "./components/TrackContextMenu";
 import {
   INITIAL_PLAYLISTS,
   INITIAL_TRACKS,
+  LyricLine,
   MixCard,
   PlaylistItem,
   QUICK_ACCESS,
@@ -32,6 +34,7 @@ import {
   dtoToMixCard,
   dtoToPlaylistItem,
   dtoToTrack,
+  getLyrics,
   getYtmHome,
   getYtmLibrary,
   getYtmPlaylistTracks,
@@ -100,6 +103,12 @@ export function App() {
   const [repeat, setRepeat] = useState<boolean>(true);
   const [likedIds, setLikedIds] = useState<string[]>(["nightcall"]);
 
+  const [lyricsLines, setLyricsLines] = useState<LyricLine[]>(INITIAL_TRACKS[0].lyrics);
+  const [lyricsSynced, setLyricsSynced] = useState<boolean>(true);
+  const [lyricsSource, setLyricsSource] = useState<string>("Letras de ejemplo");
+  const [lyricsLoading, setLyricsLoading] = useState<boolean>(false);
+  const [lyricsFullscreenOpen, setLyricsFullscreenOpen] = useState<boolean>(false);
+
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -133,6 +142,56 @@ export function App() {
     saveTheme(theme);
   }, [theme]);
 
+  useEffect(() => {
+    if (!currentTrack.videoId) {
+      setLyricsLines(currentTrack.lyrics);
+      setLyricsSynced(currentTrack.lyrics.length > 1);
+      setLyricsSource("Letras de ejemplo");
+      setLyricsLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLyricsLoading(true);
+    setLyricsLines([]);
+    setLyricsSynced(false);
+    setLyricsSource("Buscando letra…");
+
+    getLyrics(
+      currentTrack.videoId,
+      currentTrack.title,
+      currentTrack.artist,
+      audioDurationSec > 0 ? audioDurationSec : currentTrack.durationSec,
+    )
+      .then((res) => {
+        if (cancelled) return;
+        setLyricsLines(res.lines);
+        setLyricsSynced(res.synced);
+        setLyricsSource(res.source);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLyricsLines([]);
+        setLyricsSynced(false);
+        setLyricsSource("Sin letra disponible");
+      })
+      .finally(() => {
+        if (!cancelled) setLyricsLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    audioDurationSec,
+    currentTrack.artist,
+    currentTrack.durationSec,
+    currentTrack.id,
+    currentTrack.lyrics,
+    currentTrack.title,
+    currentTrack.videoId,
+  ]);
+
   const syncAccountData = useCallback(
     async (notifySuccess: boolean) => {
       setSyncingLibrary(true);
@@ -156,8 +215,8 @@ export function App() {
           const realTracks = homeRes.quickPicks.map(dtoToTrack);
           setHomeTracks(realTracks);
           setQueue((prev) => {
-            const wasMockOnly = prev.every((t) => !t.videoId);
-            return wasMockOnly ? realTracks : prev;
+            const onlyReal = prev.filter((t) => Boolean(t.videoId));
+            return onlyReal.length > 0 ? onlyReal : realTracks;
           });
           setCurrentTrack((prev) => (!prev.videoId ? realTracks[0] : prev));
         }
@@ -278,9 +337,12 @@ export function App() {
       const audio = audioRef.current;
       const reqId = ++playRequestIdRef.current;
 
-      setQueue((prev) =>
-        prev.some((t) => t.id === track.id) ? prev : [track, ...prev],
-      );
+      setQueue((prev) => {
+        const cleaned = track.videoId ? prev.filter((t) => Boolean(t.videoId)) : prev;
+        return cleaned.some((t) => t.id === track.id)
+          ? cleaned
+          : [track, ...cleaned];
+      });
       setCurrentTrack(track);
       setCurrentTimeSec(0);
       setAudioDurationSec(track.durationSec);
@@ -524,6 +586,18 @@ export function App() {
 
   const handlePlayMix = (mix?: MixCard) => {
     if (!mix) {
+      const firstReal = homeTracks.find((t) => Boolean(t.videoId));
+      if (firstReal) {
+        const realPool = homeTracks.filter((t) => Boolean(t.videoId));
+        setQueue(realPool);
+        void startTrackPlayback(firstReal);
+        return;
+      }
+      const firstMixWithId = mixes.find((m) => Boolean(m.browseId));
+      if (firstMixWithId) {
+        handlePlayMix(firstMixWithId);
+        return;
+      }
       if (homeTracks[0]) {
         setQueue(homeTracks);
         void startTrackPlayback(homeTracks[0]);
@@ -581,11 +655,12 @@ export function App() {
 
   const handlePlayNext = (track: Track) => {
     setQueue((prev) => {
-      const currentIdx = prev.findIndex((t) => t.id === currentTrack.id);
-      if (currentIdx === -1) return [track, ...prev];
-      const nextTrack = prev[currentIdx + 1];
-      if (nextTrack?.id === track.id) return prev;
-      const copy = [...prev];
+      const cleaned = track.videoId ? prev.filter((t) => Boolean(t.videoId)) : prev;
+      const currentIdx = cleaned.findIndex((t) => t.id === currentTrack.id);
+      if (currentIdx === -1) return [track, ...cleaned];
+      const nextTrack = cleaned[currentIdx + 1];
+      if (nextTrack?.id === track.id) return cleaned;
+      const copy = [...cleaned];
       copy.splice(currentIdx + 1, 0, track);
       return copy;
     });
@@ -593,18 +668,32 @@ export function App() {
   };
 
   const handleAddToQueue = (track: Track) => {
-    setQueue((prev) => [...prev, track]);
+    setQueue((prev) => {
+      const cleaned = track.videoId ? prev.filter((t) => Boolean(t.videoId)) : prev;
+      return [...cleaned, track];
+    });
     showToast("Añadida a la cola");
   };
 
-  const handleRemoveFromQueue = (track: Track) => {
-    if (queue.length <= 1) {
-      showToast("La cola debe tener al menos una pista");
-      return;
+  const handleClearQueue = useCallback(() => {
+    playRequestIdRef.current += 1;
+    loadedVideoIdRef.current = null;
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.removeAttribute("src");
+      audioRef.current.load();
     }
+    setQueue([]);
+    setIsPlaying(false);
+    setAudioLoading(false);
+    setCurrentTimeSec(0);
+    showToast("Cola de reproducción vaciada");
+  }, [showToast]);
+
+  const handleRemoveFromQueue = (track: Track) => {
     const nextQueue = queue.filter((t) => t.id !== track.id);
     if (nextQueue.length === 0) {
-      showToast("La cola debe tener al menos una pista");
+      handleClearQueue();
       return;
     }
     setQueue(nextQueue);
@@ -722,12 +811,12 @@ export function App() {
           }
         }}
         onTimeUpdate={(e) => {
-          setCurrentTimeSec(Math.floor(e.currentTarget.currentTime));
+          setCurrentTimeSec(Math.round(e.currentTarget.currentTime * 10) / 10);
         }}
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
         onEnded={() => {
-          if (repeat && queue.length === 1 && audioRef.current) {
+          if (repeat && queue.length <= 1 && audioRef.current) {
             audioRef.current.currentTime = 0;
             void audioRef.current.play();
             return;
@@ -735,7 +824,7 @@ export function App() {
           handleNext();
         }}
         onError={() => {
-          if (currentTrack.videoId) {
+          if (currentTrack.videoId && audioRef.current?.getAttribute("src")) {
             setAudioLoading(false);
             setIsPlaying(false);
             showToast("El stream de audio expiró o no está disponible");
@@ -854,8 +943,15 @@ export function App() {
           currentTimeSec={currentTimeSec}
           isLiked={likedIds.includes(currentTrack.id)}
           onToggleLike={() => handleToggleLike(currentTrack)}
+          lyrics={lyricsLines}
+          lyricsSynced={lyricsSynced}
+          lyricsSource={lyricsSource}
+          lyricsLoading={lyricsLoading}
+          onSeek={handleSeek}
+          onOpenFullscreenLyrics={() => setLyricsFullscreenOpen(true)}
           queue={queue}
           onSelectTrack={(track) => void startTrackPlayback(track)}
+          onClearQueue={handleClearQueue}
           onOpenQueueTrackMenu={(e, track) => openTrackMenu(e, track, null, true)}
         />
       </div>
@@ -883,6 +979,27 @@ export function App() {
         onToggleShuffle={() => setShuffle((prev) => !prev)}
         onToggleRepeat={() => setRepeat((prev) => !prev)}
       />
+
+      {lyricsFullscreenOpen && (
+        <FullscreenLyrics
+          currentTrack={currentTrack}
+          isPlaying={isPlaying}
+          audioLoading={audioLoading}
+          currentTimeSec={currentTimeSec}
+          durationSec={audioDurationSec}
+          isLiked={likedIds.includes(currentTrack.id)}
+          lyrics={lyricsLines}
+          lyricsSynced={lyricsSynced}
+          lyricsSource={lyricsSource}
+          lyricsLoading={lyricsLoading}
+          onClose={() => setLyricsFullscreenOpen(false)}
+          onTogglePlay={handleTogglePlay}
+          onPrev={handlePrev}
+          onNext={handleNext}
+          onSeek={handleSeek}
+          onToggleLike={() => handleToggleLike(currentTrack)}
+        />
+      )}
 
       {contextMenu && (
         <TrackContextMenu

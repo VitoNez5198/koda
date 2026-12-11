@@ -65,6 +65,17 @@ export interface ResolvedStream {
   qualityLabel: string;
 }
 
+export interface YtmLyricLineDto {
+  timeSec: number;
+  text: string;
+}
+
+export interface YtmLyricsResult {
+  synced: boolean;
+  source: string;
+  lines: YtmLyricLineDto[];
+}
+
 const FALLBACK_GRADIENTS = [
   "linear-gradient(140deg, #1b1736 0%, #3d1b49 55%, #ff4c84 125%)",
   "linear-gradient(140deg, #19263a 0%, #2b4464 60%, #7a5afd 125%)",
@@ -92,16 +103,7 @@ export function dtoToTrack(dto: YtmTrackDto): Track {
     coverGradient: pickGradient(dto.videoId || dto.title),
     thumbnailUrl: dto.thumbnailUrl ?? undefined,
     playlistName: dto.playlistName || "YouTube Music",
-    lyrics: [
-      {
-        timeSec: 0,
-        text: `${dto.title} — ${dto.artist}`,
-      },
-      {
-        timeSec: 20,
-        text: "Reproduciendo audio desde YouTube Music",
-      },
-    ],
+    lyrics: [],
   };
 }
 
@@ -162,4 +164,18 @@ export async function resolveAudioStream(
   quality: "128" | "256" = "256",
 ): Promise<ResolvedStream> {
   return invoke<ResolvedStream>("resolve_audio_stream", { videoId, quality });
+}
+
+export async function getLyrics(
+  videoId: string,
+  title: string,
+  artist: string,
+  durationSec?: number,
+): Promise<YtmLyricsResult> {
+  return invoke<YtmLyricsResult>("get_lyrics", {
+    videoId,
+    title,
+    artist,
+    durationSec,
+  });
 }
