@@ -1,9 +1,11 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HomeView } from "./components/HomeView";
 import { LibraryFilter, LibrarySidebar } from "./components/LibrarySidebar";
 import { NowPlayingPanel } from "./components/NowPlayingPanel";
 import { PlayerDock } from "./components/PlayerDock";
-import { TopHeader } from "./components/TopHeader";
+import { TopHeader, YtmAccount } from "./components/TopHeader";
 import {
   INITIAL_PLAYLISTS,
   INITIAL_TRACKS,
@@ -19,8 +21,17 @@ import {
   saveTheme,
 } from "./data/theme";
 
+const GUEST_ACCOUNT: YtmAccount = {
+  connected: false,
+  name: "Invitado",
+  email: "",
+  avatarUrl: null,
+};
+
 export function App() {
   const [theme, setTheme] = useState<ThemeSettings>(() => loadTheme());
+  const [account, setAccount] = useState<YtmAccount>(GUEST_ACCOUNT);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [playlists, setPlaylists] = useState<PlaylistItem[]>(INITIAL_PLAYLISTS);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string>("likes");
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>("all");
@@ -42,6 +53,46 @@ export function App() {
     applyTheme(theme);
     saveTheme(theme);
   }, [theme]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+
+    invoke<YtmAccount>("get_ytm_account")
+      .then((acc) => setAccount(acc))
+      .catch(() => {});
+
+    listen<YtmAccount>("ytm-auth-changed", (event) => {
+      setAccount(event.payload);
+      setAuthError(null);
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const handleLoginGoogle = async (forceChooseAccount: boolean) => {
+    setAuthError(null);
+    try {
+      await invoke("open_ytm_login", { forceChooseAccount });
+    } catch (err) {
+      setAuthError(typeof err === "string" ? err : "No se pudo abrir el acceso de Google.");
+    }
+  };
+
+  const handleLogout = async () => {
+    setAuthError(null);
+    try {
+      const guest = await invoke<YtmAccount>("logout_ytm");
+      setAccount(guest);
+    } catch (err) {
+      setAuthError(typeof err === "string" ? err : "No se pudo cerrar la sesión.");
+    }
+  };
 
   const handleNext = useCallback(() => {
     const idx = queue.findIndex((t) => t.id === currentTrack.id);
@@ -205,7 +256,10 @@ export function App() {
         theme={theme}
         onSelectPreset={handleSelectPreset}
         onCustomAccent={handleCustomAccent}
-        profileName="Mateo"
+        account={account}
+        authError={authError}
+        onLoginGoogle={handleLoginGoogle}
+        onLogout={handleLogout}
       />
 
       <div className="workspace-grid">

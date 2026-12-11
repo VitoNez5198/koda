@@ -5,6 +5,13 @@ import forwardIcon from "../assets/icons/forward.svg";
 import paletteIcon from "../assets/icons/palette.svg";
 import { ACCENT_PRESETS, ThemeSettings } from "../data/theme";
 
+export interface YtmAccount {
+  connected: boolean;
+  name: string;
+  email: string;
+  avatarUrl: string | null;
+}
+
 interface TopHeaderProps {
   searchQuery: string;
   onSearchChange: (value: string) => void;
@@ -17,7 +24,10 @@ interface TopHeaderProps {
   theme: ThemeSettings;
   onSelectPreset: (presetId: string) => void;
   onCustomAccent: (hex: string) => void;
-  profileName: string;
+  account: YtmAccount;
+  authError: string | null;
+  onLoginGoogle: (forceChooseAccount: boolean) => void;
+  onLogout: () => void;
 }
 
 function withWindow(action: (win: ReturnType<typeof getCurrentWindow>) => Promise<void>) {
@@ -41,49 +51,91 @@ export function TopHeader({
   theme,
   onSelectPreset,
   onCustomAccent,
-  profileName,
+  account,
+  authError,
+  onLoginGoogle,
+  onLogout,
 }: TopHeaderProps) {
   const [themeOpen, setThemeOpen] = useState(false);
-  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
+  const rightAreaRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!themeOpen) return;
+    let unlisten: (() => void) | undefined;
+    try {
+      const win = getCurrentWindow();
+      void win.isMaximized().then(setIsMaximized).catch(() => {});
+      void win
+        .onResized(async () => {
+          try {
+            setIsMaximized(await win.isMaximized());
+          } catch {
+            // Ignorar si la ventana se cerró
+          }
+        })
+        .then((fn) => {
+          unlisten = fn;
+        });
+    } catch {
+      // Ejecutando fuera de Tauri
+    }
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!themeOpen && !profileOpen) return;
+
     const handleClickOutside = (event: MouseEvent) => {
-      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
+      if (rightAreaRef.current && !rightAreaRef.current.contains(event.target as Node)) {
         setThemeOpen(false);
+        setProfileOpen(false);
       }
     };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setThemeOpen(false);
+        setProfileOpen(false);
+      }
+    };
+
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [themeOpen]);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [themeOpen, profileOpen]);
 
   const activePreset = ACCENT_PRESETS.find((p) => p.id === theme.presetId);
+  const displayName = account.connected ? account.name : "Iniciar sesión";
+  const initial = (account.name || "S").slice(0, 1).toUpperCase();
+
+  const handleHeaderDoubleClick = (event: React.MouseEvent<HTMLElement>) => {
+    const target = event.target as HTMLElement;
+    if (target.closest("button, input, label, [role='menu'], [role='dialog']")) {
+      return;
+    }
+    withWindow((w) => w.toggleMaximize());
+  };
 
   return (
-    <header className="top-header" data-tauri-drag-region>
-      <div className="header-left">
-        <div className="window-controls" aria-label="Controles de ventana">
-          <button
-            type="button"
-            className="win-dot win-dot--close"
-            title="Cerrar"
-            aria-label="Cerrar ventana"
-            onClick={() => withWindow((w) => w.close())}
-          />
-          <button
-            type="button"
-            className="win-dot win-dot--min"
-            title="Minimizar"
-            aria-label="Minimizar ventana"
-            onClick={() => withWindow((w) => w.minimize())}
-          />
-          <button
-            type="button"
-            className="win-dot win-dot--max"
-            title="Maximizar"
-            aria-label="Maximizar ventana"
-            onClick={() => withWindow((w) => w.toggleMaximize())}
-          />
+    <header
+      className="top-header"
+      data-tauri-drag-region
+      onDoubleClick={handleHeaderDoubleClick}
+    >
+      <div className="header-left" data-tauri-drag-region>
+        <div className="brand-mark" data-tauri-drag-region>
+          <span className="brand-icon" aria-hidden="true">
+            <span className="brand-bar brand-bar--1" />
+            <span className="brand-bar brand-bar--2" />
+            <span className="brand-bar brand-bar--3" />
+          </span>
+          <span className="brand-name">Soniq</span>
         </div>
 
         <div className="history-nav">
@@ -107,9 +159,16 @@ export function TopHeader({
           </button>
         </div>
 
-        <div className="status-pill" title="Motor listo para YouTube Music">
-          <span className="status-dot" />
-          <span>YT Music</span>
+        <div
+          className="status-pill"
+          title={
+            account.connected
+              ? `Conectado como ${account.name}`
+              : "Inicia sesión con tu cuenta de Google"
+          }
+        >
+          <span className={`status-dot ${account.connected ? "" : "status-dot--idle"}`} />
+          <span>{account.connected ? "YT Music" : "Sin cuenta"}</span>
         </div>
       </div>
 
@@ -153,11 +212,14 @@ export function TopHeader({
         </label>
       </div>
 
-      <div className="header-right" ref={popoverRef}>
+      <div className="header-right" ref={rightAreaRef}>
         <button
           type="button"
           className={`theme-trigger ${themeOpen ? "theme-trigger--open" : ""}`}
-          onClick={() => setThemeOpen((prev) => !prev)}
+          onClick={() => {
+            setProfileOpen(false);
+            setThemeOpen((prev) => !prev);
+          }}
           aria-expanded={themeOpen}
         >
           <img src={paletteIcon} width={14} height={14} alt="" />
@@ -165,9 +227,106 @@ export function TopHeader({
           <span className="theme-swatch-mini" />
         </button>
 
-        <div className="profile-pill" title={`Perfil local: ${profileName}`}>
-          <span className="profile-avatar">{profileName.slice(0, 1).toUpperCase()}</span>
-          <span>{profileName}</span>
+        <button
+          type="button"
+          className={`profile-pill ${profileOpen ? "profile-pill--open" : ""}`}
+          onClick={() => {
+            setThemeOpen(false);
+            setProfileOpen((prev) => !prev);
+          }}
+          aria-expanded={profileOpen}
+          aria-haspopup="menu"
+        >
+          {account.connected && account.avatarUrl ? (
+            <img
+              src={account.avatarUrl}
+              alt=""
+              className="profile-avatar-img"
+              referrerPolicy="no-referrer"
+            />
+          ) : (
+            <span className="profile-avatar">
+              {account.connected ? (
+                initial
+              ) : (
+                <span className="material-symbol" style={{ fontSize: 16 }}>
+                  person
+                </span>
+              )}
+            </span>
+          )}
+          <span className="profile-name">{displayName}</span>
+          <span
+            className={`material-symbol profile-chevron ${
+              profileOpen ? "profile-chevron--open" : ""
+            }`}
+            aria-hidden="true"
+          >
+            expand_more
+          </span>
+        </button>
+
+        <div className="win-divider" aria-hidden="true" />
+
+        <div className="win-controls" aria-label="Controles de ventana">
+          <button
+            type="button"
+            className="win-btn"
+            title="Minimizar"
+            aria-label="Minimizar ventana"
+            onClick={() => withWindow((w) => w.minimize())}
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <path d="M1 5h8" stroke="currentColor" strokeWidth="1.1" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            className="win-btn"
+            title={isMaximized ? "Restaurar" : "Maximizar"}
+            aria-label={isMaximized ? "Restaurar ventana" : "Maximizar ventana"}
+            onClick={() => withWindow((w) => w.toggleMaximize())}
+          >
+            {isMaximized ? (
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                <path
+                  d="M2.5 3.5h4.5v4.5H2.5zM3.5 3.5V2h4.5v4.5H7"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.05"
+                />
+              </svg>
+            ) : (
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                <rect
+                  x="1.5"
+                  y="1.5"
+                  width="7"
+                  height="7"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.05"
+                />
+              </svg>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="win-btn win-btn--close"
+            title="Cerrar"
+            aria-label="Cerrar ventana"
+            onClick={() => withWindow((w) => w.close())}
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <path
+                d="M1.5 1.5l7 7M8.5 1.5l-7 7"
+                stroke="currentColor"
+                strokeWidth="1.15"
+              />
+            </svg>
+          </button>
         </div>
 
         {themeOpen && (
@@ -209,6 +368,114 @@ export function TopHeader({
                   onChange={(e) => onCustomAccent(e.target.value)}
                 />
               </label>
+            </div>
+          </div>
+        )}
+
+        {profileOpen && (
+          <div className="profile-menu" role="menu" aria-label="Menú de cuenta">
+            <div className="profile-menu__head">
+              {account.connected && account.avatarUrl ? (
+                <img
+                  src={account.avatarUrl}
+                  alt=""
+                  className="profile-menu__avatar-img"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                <div className="profile-menu__avatar">
+                  {account.connected ? (
+                    initial
+                  ) : (
+                    <span className="material-symbol" style={{ fontSize: 20 }}>
+                      person
+                    </span>
+                  )}
+                </div>
+              )}
+              <div className="profile-menu__meta">
+                <div className="profile-menu__name">{account.name}</div>
+                <div className="profile-menu__email">
+                  {account.connected
+                    ? account.email || "Conectado a YouTube Music"
+                    : "Sin cuenta de YouTube Music"}
+                </div>
+              </div>
+            </div>
+
+            {authError && <div className="profile-menu__error">{authError}</div>}
+
+            <div className="profile-menu__actions">
+              {!account.connected ? (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item menu-item--primary"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      onLoginGoogle(false);
+                    }}
+                  >
+                    <span className="material-symbol" style={{ fontSize: 18 }}>
+                      login
+                    </span>
+                    <span>Iniciar sesión con Google</span>
+                  </button>
+                  <p className="profile-menu__hint">
+                    Abre el acceso nativo de YouTube Music en tu equipo.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      onLoginGoogle(true);
+                    }}
+                  >
+                    <span className="material-symbol" style={{ fontSize: 18 }}>
+                      switch_account
+                    </span>
+                    <span>Cambiar cuenta de Google</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item menu-item--danger"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      onLogout();
+                    }}
+                  >
+                    <span className="material-symbol" style={{ fontSize: 18 }}>
+                      logout
+                    </span>
+                    <span>Cerrar sesión</span>
+                  </button>
+                </>
+              )}
+
+              <div className="profile-menu__divider" />
+
+              <button
+                type="button"
+                role="menuitem"
+                className="menu-item"
+                onClick={() => {
+                  setProfileOpen(false);
+                  setThemeOpen(true);
+                }}
+              >
+                <span className="material-symbol" style={{ fontSize: 18 }}>
+                  palette
+                </span>
+                <span>Personalizar color de acento</span>
+              </button>
             </div>
           </div>
         )}
