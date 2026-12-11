@@ -17,7 +17,7 @@ interface TrackContextMenuProps {
   onCreatePlaylistWithTrack: (track: Track) => void;
   onRemoveFromCurrentPlaylist?: (track: Track, playlistId: string) => void;
   onRemoveFromQueue?: (track: Track) => void;
-  onCopyTrackInfo: (track: Track) => void;
+  onShareTrack: (track: Track) => void;
 }
 
 export function TrackContextMenu({
@@ -36,7 +36,7 @@ export function TrackContextMenu({
   onCreatePlaylistWithTrack,
   onRemoveFromCurrentPlaylist,
   onRemoveFromQueue,
-  onCopyTrackInfo,
+  onShareTrack,
 }: TrackContextMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [coords, setCoords] = useState(position);
@@ -293,12 +293,12 @@ export function TrackContextMenu({
         type="button"
         role="menuitem"
         className="menu-item"
-        onClick={() => runAndClose(() => onCopyTrackInfo(track))}
+        onClick={() => runAndClose(() => onShareTrack(track))}
       >
         <span className="material-symbol" style={{ fontSize: 18 }}>
-          content_copy
+          share
         </span>
-        <span>Copiar título y artista</span>
+        <span>Compartir</span>
       </button>
     </div>
   );

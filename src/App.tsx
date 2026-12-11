@@ -14,6 +14,7 @@ import {
   PlaylistItem,
   Track,
   formatPlaylistSubtitle,
+  getTrackShareUrl,
 } from "./data/mockLibrary";
 import {
   ACCENT_PRESETS,
@@ -334,10 +335,10 @@ export function App() {
     showToast(`Agregada a ${nextItem.title}`);
   };
 
-  const handleCopyTrackInfo = (track: Track) => {
-    const text = `${track.title} — ${track.artist}`;
-    void navigator.clipboard?.writeText(text).catch(() => {});
-    showToast("Copiado al portapapeles");
+  const handleShareTrack = (track: Track) => {
+    const url = getTrackShareUrl(track);
+    void navigator.clipboard?.writeText(url).catch(() => {});
+    showToast("Enlace copiado al portapapeles");
   };
 
   const openTrackMenu = (
@@ -498,7 +499,7 @@ export function App() {
           onCreatePlaylistWithTrack={handleCreatePlaylistWithTrack}
           onRemoveFromCurrentPlaylist={handleToggleTrackInPlaylist}
           onRemoveFromQueue={handleRemoveFromQueue}
-          onCopyTrackInfo={handleCopyTrackInfo}
+          onShareTrack={handleShareTrack}
         />
       )}
 

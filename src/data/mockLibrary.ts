@@ -24,6 +24,7 @@ export interface LyricLine {
 
 export interface Track {
   id: string;
+  videoId?: string;
   title: string;
   artist: string;
   album: string;
@@ -31,6 +32,14 @@ export interface Track {
   coverGradient: string;
   playlistName: string;
   lyrics: LyricLine[];
+}
+
+export function getTrackShareUrl(track: Track): string {
+  if (track.videoId) {
+    return `https://music.youtube.com/watch?v=${track.videoId}`;
+  }
+  const query = encodeURIComponent(`${track.title} ${track.artist}`);
+  return `https://music.youtube.com/search?q=${query}`;
 }
 
 export function formatPlaylistSubtitle(item: PlaylistItem, count: number): string {
