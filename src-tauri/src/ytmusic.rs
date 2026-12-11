@@ -2,13 +2,24 @@ use crate::auth;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, State, Url};
 use tokio::process::Command;
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const STREAM_TTL: Duration = Duration::from_secs(25 * 60);
+
+static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn shared_client() -> &'static reqwest::Client {
+    HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
 
 #[derive(Default)]
 pub struct StreamCache {
@@ -127,10 +138,7 @@ async fn innertube_post(app: &AppHandle, endpoint: &str, mut payload: Value) -> 
         );
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("Error creando cliente HTTP: {e}"))?;
+    let client = shared_client();
 
     let url = format!(
         "{}/youtubei/v1/{}?prettyPrint=false",
@@ -983,12 +991,102 @@ async fn run_yt_dlp(video_id: &str, format: &str, cookies: Option<&std::path::Pa
         .ok_or_else(|| "yt-dlp no devolvió una URL de audio válida".to_string())
 }
 
+async fn resolve_via_innertube_ios(video_id: &str, quality: &str) -> Result<String, String> {
+    let client = shared_client();
+    let payload = json!({
+        "videoId": video_id,
+        "context": {
+            "client": {
+                "clientName": "IOS",
+                "clientVersion": "20.10.4",
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "18.3.2.22D82",
+                "hl": "es"
+            }
+        }
+    });
+
+    let resp = client
+        .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        .header("User-Agent", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)")
+        .header("X-Youtube-Client-Name", "5")
+        .header("X-Youtube-Client-Version", "20.10.4")
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("InnerTube IOS error: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("InnerTube IOS respondió {}", resp.status()));
+    }
+
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("JSON inválido de InnerTube IOS: {e}"))?;
+
+    let formats = val
+        .get("streamingData")
+        .and_then(|s| s.get("adaptiveFormats"))
+        .and_then(|f| f.as_array())
+        .ok_or_else(|| "Sin adaptiveFormats en InnerTube IOS".to_string())?;
+
+    let mut mp4_candidates: Vec<(u64, String)> = Vec::new();
+    let mut other_candidates: Vec<(u64, String)> = Vec::new();
+
+    for fmt in formats {
+        let Some(mime) = fmt.get("mimeType").and_then(|m| m.as_str()) else {
+            continue;
+        };
+        let Some(url) = fmt.get("url").and_then(|u| u.as_str()) else {
+            continue;
+        };
+        if !mime.starts_with("audio/") || url.is_empty() {
+            continue;
+        }
+        let bitrate = fmt.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0);
+        if mime.starts_with("audio/mp4") {
+            mp4_candidates.push((bitrate, url.to_string()));
+        } else {
+            other_candidates.push((bitrate, url.to_string()));
+        }
+    }
+
+    let mut pool = if !mp4_candidates.is_empty() {
+        mp4_candidates
+    } else {
+        other_candidates
+    };
+
+    if pool.is_empty() {
+        return Err("Sin streams de audio directos en InnerTube IOS".to_string());
+    }
+
+    pool.sort_by_key(|(bitrate, _)| *bitrate);
+
+    let chosen = if quality == "128" {
+        pool.iter()
+            .rev()
+            .find(|(b, _)| *b <= 160_000)
+            .or_else(|| pool.first())
+    } else {
+        pool.last()
+    };
+
+    chosen
+        .map(|(_, u)| u.clone())
+        .ok_or_else(|| "No se pudo elegir stream de audio".to_string())
+}
+
 #[tauri::command]
 pub async fn resolve_audio_stream(
     app: AppHandle,
     state: State<'_, StreamCache>,
     video_id: String,
     quality: Option<String>,
+    force_yt_dlp: Option<bool>,
 ) -> Result<ResolvedStream, String> {
     if video_id.is_empty()
         || !video_id
@@ -1010,13 +1108,17 @@ pub async fn resolve_audio_stream(
         "256 kbps AAC".to_string()
     };
 
-    if let Ok(guard) = state.entries.lock() {
-        if let Some((cached_url, ts)) = guard.get(&(video_id.clone(), q_key.clone())) {
-            if ts.elapsed() < STREAM_TTL {
-                return Ok(ResolvedStream {
-                    url: cached_url.clone(),
-                    quality_label,
-                });
+    let bypass = force_yt_dlp.unwrap_or(false);
+
+    if !bypass {
+        if let Ok(guard) = state.entries.lock() {
+            if let Some((cached_url, ts)) = guard.get(&(video_id.clone(), q_key.clone())) {
+                if ts.elapsed() < STREAM_TTL {
+                    return Ok(ResolvedStream {
+                        url: cached_url.clone(),
+                        quality_label,
+                    });
+                }
             }
         }
     }
@@ -1027,16 +1129,37 @@ pub async fn resolve_audio_stream(
         "bestaudio[ext=m4a]/bestaudio"
     };
 
-    let cookies = auth::cookies_path(&app);
-    let url = match run_yt_dlp(&video_id, format_str, cookies.as_deref()).await {
-        Ok(u) => u,
-        Err(first_err) => {
-            if cookies.is_some() {
-                run_yt_dlp(&video_id, format_str, None)
-                    .await
-                    .map_err(|_| format!("No se pudo obtener el audio: {first_err}"))?
-            } else {
-                return Err(format!("No se pudo obtener el audio: {first_err}"));
+    let url = if !bypass {
+        match resolve_via_innertube_ios(&video_id, &q_key).await {
+            Ok(direct_url) => direct_url,
+            Err(_) => {
+                let cookies = auth::cookies_path(&app);
+                match run_yt_dlp(&video_id, format_str, cookies.as_deref()).await {
+                    Ok(u) => u,
+                    Err(first_err) => {
+                        if cookies.is_some() {
+                            run_yt_dlp(&video_id, format_str, None)
+                                .await
+                                .map_err(|_| format!("No se pudo obtener el audio: {first_err}"))?
+                        } else {
+                            return Err(format!("No se pudo obtener el audio: {first_err}"));
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        let cookies = auth::cookies_path(&app);
+        match run_yt_dlp(&video_id, format_str, cookies.as_deref()).await {
+            Ok(u) => u,
+            Err(first_err) => {
+                if cookies.is_some() {
+                    run_yt_dlp(&video_id, format_str, None)
+                        .await
+                        .map_err(|_| format!("No se pudo obtener el audio: {first_err}"))?
+                } else {
+                    return Err(format!("No se pudo obtener el audio: {first_err}"));
+                }
             }
         }
     };
@@ -1146,11 +1269,7 @@ fn parse_lrclib_entry(item: &Value) -> Option<YtmLyricsResult> {
 }
 
 async fn fetch_lrclib_lyrics(title: &str, artist: &str, duration_sec: Option<u64>) -> Option<YtmLyricsResult> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .user_agent("Soniq/0.1.0 (Desktop YouTube Music Client)")
-        .build()
-        .ok()?;
+    let client = shared_client();
 
     let primary_artist = artist.split([',', '&']).next().unwrap_or(artist).trim();
     let cleaned_title = clean_track_title(title);

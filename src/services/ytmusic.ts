@@ -162,8 +162,13 @@ export async function searchYtm(
 export async function resolveAudioStream(
   videoId: string,
   quality: "128" | "256" = "256",
+  forceYtDlp = false,
 ): Promise<ResolvedStream> {
-  return invoke<ResolvedStream>("resolve_audio_stream", { videoId, quality });
+  return invoke<ResolvedStream>("resolve_audio_stream", {
+    videoId,
+    quality,
+    forceYtDlp,
+  });
 }
 
 export async function getLyrics(

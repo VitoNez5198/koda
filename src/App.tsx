@@ -117,6 +117,10 @@ export function App() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const playRequestIdRef = useRef<number>(0);
   const loadedVideoIdRef = useRef<string | null>(null);
+  const streamCacheRef = useRef<
+    Map<string, { url: string; qualityLabel: string; expiresAt: number }>
+  >(new Map());
+  const retriedWithYtDlpRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -333,7 +337,7 @@ export function App() {
   }, [isMuted, volume]);
 
   const startTrackPlayback = useCallback(
-    async (track: Track) => {
+    async (track: Track, forceYtDlp = false) => {
       const audio = audioRef.current;
       const reqId = ++playRequestIdRef.current;
 
@@ -359,6 +363,31 @@ export function App() {
         return;
       }
 
+      if (!forceYtDlp) {
+        retriedWithYtDlpRef.current.delete(track.videoId);
+        const cached = streamCacheRef.current.get(track.videoId);
+        if (cached && cached.expiresAt > Date.now()) {
+          setQualityLabel(cached.qualityLabel);
+          loadedVideoIdRef.current = track.videoId;
+          setAudioLoading(false);
+          if (audio) {
+            audio.src = cached.url;
+            audio.volume = isMuted ? 0 : volume / 100;
+            try {
+              await audio.play();
+              if (playRequestIdRef.current === reqId) {
+                setIsPlaying(true);
+              }
+            } catch {
+              if (playRequestIdRef.current === reqId) {
+                setIsPlaying(false);
+              }
+            }
+          }
+          return;
+        }
+      }
+
       if (audio) {
         audio.pause();
       }
@@ -367,8 +396,14 @@ export function App() {
       setIsPlaying(false);
 
       try {
-        const stream = await resolveAudioStream(track.videoId, "256");
+        const stream = await resolveAudioStream(track.videoId, "256", forceYtDlp);
         if (playRequestIdRef.current !== reqId) return;
+
+        streamCacheRef.current.set(track.videoId, {
+          url: stream.url,
+          qualityLabel: stream.qualityLabel,
+          expiresAt: Date.now() + 20 * 60 * 1000,
+        });
 
         setQualityLabel(stream.qualityLabel);
         loadedVideoIdRef.current = track.videoId;
@@ -397,6 +432,38 @@ export function App() {
     },
     [isMuted, showToast, volume],
   );
+
+  useEffect(() => {
+    if (queue.length < 2) return;
+    const currentIdx = queue.findIndex((t) => t.id === currentTrack.id);
+    if (currentIdx === -1) return;
+    const nextIdx = (currentIdx + 1) % queue.length;
+    const nextTrack = queue[nextIdx];
+    const nextVideoId = nextTrack?.videoId;
+    if (!nextVideoId || nextVideoId === currentTrack.videoId) return;
+
+    const existing = streamCacheRef.current.get(nextVideoId);
+    if (existing && existing.expiresAt > Date.now()) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      resolveAudioStream(nextVideoId, "256", false)
+        .then((stream) => {
+          if (cancelled) return;
+          streamCacheRef.current.set(nextVideoId, {
+            url: stream.url,
+            qualityLabel: stream.qualityLabel,
+            expiresAt: Date.now() + 20 * 60 * 1000,
+          });
+        })
+        .catch(() => {});
+    }, 1200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [currentTrack.id, currentTrack.videoId, queue]);
 
   const handleTogglePlay = useCallback(() => {
     const audio = audioRef.current;
@@ -824,7 +891,14 @@ export function App() {
           handleNext();
         }}
         onError={() => {
-          if (currentTrack.videoId && audioRef.current?.getAttribute("src")) {
+          const vid = currentTrack.videoId;
+          if (vid && audioRef.current?.getAttribute("src")) {
+            if (!retriedWithYtDlpRef.current.has(vid)) {
+              retriedWithYtDlpRef.current.add(vid);
+              streamCacheRef.current.delete(vid);
+              void startTrackPlayback(currentTrack, true);
+              return;
+            }
             setAudioLoading(false);
             setIsPlaying(false);
             showToast("El stream de audio expiró o no está disponible");
