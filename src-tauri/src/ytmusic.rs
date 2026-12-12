@@ -9,8 +9,10 @@ use tokio::process::Command;
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const STREAM_TTL: Duration = Duration::from_secs(25 * 60);
+const VISITOR_TTL: Duration = Duration::from_secs(30 * 60);
 
 static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static VISITOR_CACHE: OnceLock<tokio::sync::RwLock<Option<(String, Instant)>>> = OnceLock::new();
 
 fn shared_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
@@ -995,7 +997,15 @@ async fn run_yt_dlp(video_id: &str, format: &str, cookies: Option<&std::path::Pa
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    cmd.args(["-f", format, "-g", "--no-playlist", "--no-warnings"]);
+    cmd.args([
+        "-f",
+        format,
+        "-g",
+        "--no-playlist",
+        "--no-warnings",
+        "--extractor-args",
+        "youtube:player_client=visionos,web;player_skip=webpage,configs",
+    ]);
     if let Some(cookie_path) = cookies {
         cmd.arg("--cookies").arg(cookie_path);
     }
@@ -1020,18 +1030,95 @@ async fn run_yt_dlp(video_id: &str, format: &str, cookies: Option<&std::path::Pa
         .ok_or_else(|| "yt-dlp no devolvió una URL de audio válida".to_string())
 }
 
-async fn resolve_via_innertube_ios(video_id: &str, quality: &str) -> Result<(String, Option<u64>), String> {
+async fn fallback_yt_dlp(app: &AppHandle, video_id: &str, format_str: &str) -> Result<String, String> {
+    match run_yt_dlp(video_id, format_str, None).await {
+        Ok(u) => Ok(u),
+        Err(first_err) => {
+            if let Some(cookie_path) = auth::cookies_path(app) {
+                run_yt_dlp(video_id, format_str, Some(cookie_path.as_path()))
+                    .await
+                    .map_err(|_| format!("No se pudo obtener el audio: {first_err}"))
+            } else {
+                Err(format!("No se pudo obtener el audio: {first_err}"))
+            }
+        }
+    }
+}
+
+async fn fetch_fresh_visitor_data() -> Result<String, String> {
+    let client = shared_client();
+    let payload = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": "2.20260101.00.00"
+            }
+        }
+    });
+
+    let resp = client
+        .post("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("Error obteniendo visitorData: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("visitor_id respondió {}", resp.status()));
+    }
+
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("JSON inválido de visitor_id: {e}"))?;
+
+    val.get("responseContext")
+        .and_then(|c| c.get("visitorData"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "visitorData vacío en respuesta".to_string())
+}
+
+async fn get_visitor_data(force_refresh: bool) -> Result<String, String> {
+    let lock = VISITOR_CACHE.get_or_init(|| tokio::sync::RwLock::new(None));
+
+    if !force_refresh {
+        let guard = lock.read().await;
+        if let Some((cached, ts)) = guard.as_ref() {
+            if ts.elapsed() < VISITOR_TTL {
+                return Ok(cached.clone());
+            }
+        }
+    }
+
+    let fresh = fetch_fresh_visitor_data().await?;
+    let mut guard = lock.write().await;
+    *guard = Some((fresh.clone(), Instant::now()));
+    Ok(fresh)
+}
+
+pub async fn warmup_visitor_data() {
+    let _ = get_visitor_data(false).await;
+}
+
+async fn query_visionos(
+    video_id: &str,
+    quality: &str,
+    visitor_data: &str,
+) -> Result<(String, Option<u64>), String> {
     let client = shared_client();
     let payload = json!({
         "videoId": video_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
         "context": {
             "client": {
-                "clientName": "IOS",
-                "clientVersion": "20.10.4",
-                "deviceMake": "Apple",
-                "deviceModel": "iPhone16,2",
-                "osName": "iPhone",
-                "osVersion": "18.3.2.22D82",
+                "clientName": "VISIONOS",
+                "clientVersion": "0.1",
+                "osName": "visionOS",
+                "osVersion": "1.3.21O771",
+                "visitorData": visitor_data,
                 "hl": "es"
             }
         }
@@ -1039,22 +1126,35 @@ async fn resolve_via_innertube_ios(video_id: &str, quality: &str) -> Result<(Str
 
     let resp = client
         .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-        .header("User-Agent", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)")
-        .header("X-Youtube-Client-Name", "5")
-        .header("X-Youtube-Client-Version", "20.10.4")
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+        )
+        .header("X-Youtube-Client-Name", "101")
+        .header("X-Youtube-Client-Version", "0.1")
+        .header("X-Goog-Visitor-Id", visitor_data)
         .json(&payload)
         .send()
         .await
-        .map_err(|e| format!("InnerTube IOS error: {e}"))?;
+        .map_err(|e| format!("InnerTube VISIONOS error: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!("InnerTube IOS respondió {}", resp.status()));
+        return Err(format!("InnerTube VISIONOS respondió {}", resp.status()));
     }
 
     let val: Value = resp
         .json()
         .await
-        .map_err(|e| format!("JSON inválido de InnerTube IOS: {e}"))?;
+        .map_err(|e| format!("JSON inválido de InnerTube VISIONOS: {e}"))?;
+
+    let status = val
+        .get("playabilityStatus")
+        .and_then(|p| p.get("status"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("");
+    if status != "OK" {
+        return Err(format!("VISIONOS playabilityStatus={status}"));
+    }
 
     let duration_sec = val
         .get("videoDetails")
@@ -1069,9 +1169,10 @@ async fn resolve_via_innertube_ios(video_id: &str, quality: &str) -> Result<(Str
         .get("streamingData")
         .and_then(|s| s.get("adaptiveFormats"))
         .and_then(|f| f.as_array())
-        .ok_or_else(|| "Sin adaptiveFormats en InnerTube IOS".to_string())?;
+        .ok_or_else(|| "Sin adaptiveFormats en InnerTube VISIONOS".to_string())?;
 
     let mut mp4_candidates: Vec<(u64, String)> = Vec::new();
+    let mut webm_candidates: Vec<(u64, String)> = Vec::new();
     let mut other_candidates: Vec<(u64, String)> = Vec::new();
 
     for fmt in formats {
@@ -1087,6 +1188,8 @@ async fn resolve_via_innertube_ios(video_id: &str, quality: &str) -> Result<(Str
         let bitrate = fmt.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0);
         if mime.starts_with("audio/mp4") {
             mp4_candidates.push((bitrate, url.to_string()));
+        } else if mime.starts_with("audio/webm") {
+            webm_candidates.push((bitrate, url.to_string()));
         } else {
             other_candidates.push((bitrate, url.to_string()));
         }
@@ -1094,12 +1197,14 @@ async fn resolve_via_innertube_ios(video_id: &str, quality: &str) -> Result<(Str
 
     let mut pool = if !mp4_candidates.is_empty() {
         mp4_candidates
+    } else if !webm_candidates.is_empty() {
+        webm_candidates
     } else {
         other_candidates
     };
 
     if pool.is_empty() {
-        return Err("Sin streams de audio directos en InnerTube IOS".to_string());
+        return Err("Sin streams de audio directos en InnerTube VISIONOS".to_string());
     }
 
     pool.sort_by_key(|(bitrate, _)| *bitrate);
@@ -1116,6 +1221,17 @@ async fn resolve_via_innertube_ios(video_id: &str, quality: &str) -> Result<(Str
     chosen
         .map(|(_, u)| (u.clone(), duration_sec))
         .ok_or_else(|| "No se pudo elegir stream de audio".to_string())
+}
+
+async fn resolve_via_innertube_visionos(video_id: &str, quality: &str) -> Result<(String, Option<u64>), String> {
+    let visitor = get_visitor_data(false).await?;
+    match query_visionos(video_id, quality, &visitor).await {
+        Ok(res) => Ok(res),
+        Err(_) => {
+            let fresh = get_visitor_data(true).await?;
+            query_visionos(video_id, quality, &fresh).await
+        }
+    }
 }
 
 #[tauri::command]
@@ -1169,40 +1285,12 @@ pub async fn resolve_audio_stream(
     };
 
     let (url, duration_sec) = if !bypass {
-        match resolve_via_innertube_ios(&video_id, &q_key).await {
+        match resolve_via_innertube_visionos(&video_id, &q_key).await {
             Ok((direct_url, dur)) => (direct_url, dur),
-            Err(_) => {
-                let cookies = auth::cookies_path(&app);
-                let u = match run_yt_dlp(&video_id, format_str, cookies.as_deref()).await {
-                    Ok(u) => u,
-                    Err(first_err) => {
-                        if cookies.is_some() {
-                            run_yt_dlp(&video_id, format_str, None)
-                                .await
-                                .map_err(|_| format!("No se pudo obtener el audio: {first_err}"))?
-                        } else {
-                            return Err(format!("No se pudo obtener el audio: {first_err}"));
-                        }
-                    }
-                };
-                (u, None)
-            }
+            Err(_) => (fallback_yt_dlp(&app, &video_id, format_str).await?, None),
         }
     } else {
-        let cookies = auth::cookies_path(&app);
-        let u = match run_yt_dlp(&video_id, format_str, cookies.as_deref()).await {
-            Ok(u) => u,
-            Err(first_err) => {
-                if cookies.is_some() {
-                    run_yt_dlp(&video_id, format_str, None)
-                        .await
-                        .map_err(|_| format!("No se pudo obtener el audio: {first_err}"))?
-                } else {
-                    return Err(format!("No se pudo obtener el audio: {first_err}"));
-                }
-            }
-        };
-        (u, None)
+        (fallback_yt_dlp(&app, &video_id, format_str).await?, None)
     };
 
     if let Ok(mut guard) = state.entries.lock() {

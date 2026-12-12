@@ -272,7 +272,7 @@ export function App() {
             return onlyReal.length > 0 ? onlyReal : realTracks;
           });
           setCurrentTrack((prev) => (!prev.videoId ? realTracks[0] : prev));
-          realTracks.slice(0, 2).forEach((t) => {
+          realTracks.slice(0, 4).forEach((t) => {
             if (!t.videoId) return;
             void resolveAudioStream(t.videoId, "256", false)
               .then((stream) => {
@@ -413,6 +413,10 @@ export function App() {
         .then((res) => {
           if (!cancelled) {
             setSearchResults(res);
+            res.songs
+              .slice(0, 3)
+              .map(dtoToTrack)
+              .forEach((t) => void prefetchTrackStream(t, false));
           }
         })
         .catch((err) => {
@@ -667,11 +671,21 @@ export function App() {
     if (currentIdx === -1) return;
     const nextIdx = (currentIdx + 1) % queue.length;
     const nextTrack = queue[nextIdx];
-    if (!nextTrack?.videoId || nextTrack.videoId === currentTrack.videoId) return;
+    const afterNextTrack =
+      queue.length > 2 ? queue[(currentIdx + 2) % queue.length] : null;
 
     const timer = window.setTimeout(() => {
-      void prefetchTrackStream(nextTrack, true);
-    }, 650);
+      if (nextTrack?.videoId && nextTrack.videoId !== currentTrack.videoId) {
+        void prefetchTrackStream(nextTrack, true);
+      }
+      if (
+        afterNextTrack?.videoId &&
+        afterNextTrack.videoId !== currentTrack.videoId &&
+        afterNextTrack.videoId !== nextTrack?.videoId
+      ) {
+        void prefetchTrackStream(afterNextTrack, false);
+      }
+    }, 200);
 
     return () => {
       window.clearTimeout(timer);
@@ -883,7 +897,7 @@ export function App() {
         setQueue(cached);
         void startTrackPlayback(cached[0]);
       } else {
-        cached.slice(0, 2).forEach((t) => void prefetchTrackStream(t, false));
+        cached.slice(0, 4).forEach((t) => void prefetchTrackStream(t, false));
       }
       return;
     }
@@ -900,7 +914,7 @@ export function App() {
         setQueue(tracks);
         void startTrackPlayback(tracks[0]);
       } else {
-        tracks.slice(0, 2).forEach((t) => void prefetchTrackStream(t, false));
+        tracks.slice(0, 4).forEach((t) => void prefetchTrackStream(t, false));
       }
     } catch (err) {
       showToast(

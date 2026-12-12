@@ -5,6 +5,12 @@ mod ytmusic;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .setup(|_| {
+            tauri::async_runtime::spawn(async {
+                ytmusic::warmup_visitor_data().await;
+            });
+            Ok(())
+        })
         .manage(ytmusic::StreamCache::default())
         .manage(ytmusic::LyricsCache::default())
         .invoke_handler(tauri::generate_handler![
