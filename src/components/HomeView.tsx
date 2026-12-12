@@ -414,7 +414,7 @@ export function HomeView({
               isActive={track.id === currentTrackId}
               isMenuOpen={track.id === activeMenuTrackId}
               playlist={null}
-              onPlay={(t) => onPlayTrack(t, tracks, idx)}
+              onPlay={(t) => onPlayTrack(t, [t], 0)}
               onOpenMenu={onOpenTrackMenu}
               onPrefetch={onPrefetchTrack}
               onCancelPrefetch={onCancelPrefetch}

@@ -41,6 +41,7 @@ import {
   getYtmHome,
   getYtmLibrary,
   getYtmPlaylistTracks,
+  getYtmRadioMix,
   resolveAudioStream,
   searchYtm,
 } from "./services/ytmusic";
@@ -70,10 +71,13 @@ interface ContextMenuState {
   inQueue: boolean;
 }
 
+type QueueMode = "collection" | "radio";
+
 interface StartPlaybackOptions {
   forceYtDlp?: boolean;
   contextQueue?: Track[];
   queueIndex?: number;
+  mode?: QueueMode;
 }
 
 function resolveQueueIndex(list: Track[], storedIdx: number, trackId: string): number {
@@ -119,6 +123,7 @@ export function App() {
 
   const [queue, setQueue] = useState<Track[]>(INITIAL_TRACKS);
   const [queueIndex, setQueueIndex] = useState<number>(0);
+  const [queueMode, setQueueMode] = useState<QueueMode>("collection");
   const [currentTrack, setCurrentTrack] = useState<Track>(INITIAL_TRACKS[0]);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [audioLoading, setAudioLoading] = useState<boolean>(false);
@@ -128,7 +133,7 @@ export function App() {
   const [volume, setVolume] = useState<number>(75);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [shuffle, setShuffle] = useState<boolean>(false);
-  const [repeat, setRepeat] = useState<boolean>(true);
+  const [repeat, setRepeat] = useState<boolean>(false);
   const [likedIds, setLikedIds] = useState<string[]>(["nightcall"]);
 
   const [lyricsLines, setLyricsLines] = useState<LyricLine[]>(INITIAL_TRACKS[0].lyrics);
@@ -151,11 +156,25 @@ export function App() {
   const playRequestIdRef = useRef<number>(0);
   const loadedVideoIdRef = useRef<string | null>(null);
   const streamCacheRef = useRef<
-    Map<string, { url: string; qualityLabel: string; durationSec?: number | null; expiresAt: number }>
+    Map<
+      string,
+      {
+        url: string;
+        qualityLabel: string;
+        durationSec?: number | null;
+        thumbnailUrl?: string | null;
+        expiresAt: number;
+      }
+    >
   >(new Map());
   const inFlightPrefetchRef = useRef<Set<string>>(new Set());
   const hoverPrefetchTimerRef = useRef<number | null>(null);
   const retriedWithYtDlpRef = useRef<Set<string>>(new Set());
+  const radioPoolRef = useRef<Track[]>([]);
+  const radioLoadingRef = useRef<boolean>(false);
+  const contextVersionRef = useRef<number>(0);
+  const queueRef = useRef<Track[]>(queue);
+  queueRef.current = queue;
   const queueLenRef = useRef<number>(queue.length);
   queueLenRef.current = queue.length;
 
@@ -167,28 +186,36 @@ export function App() {
     return getAudioBySlot(activeSlotRef.current);
   }, [getAudioBySlot]);
 
-  const updateTrackDuration = useCallback((videoId: string, durationSec: number) => {
-    if (!durationSec || durationSec <= 0) return;
-    setHomeTracks((prev) =>
-      prev.map((t) =>
-        t.videoId === videoId && t.durationSec !== durationSec
-          ? { ...t, durationSec }
-          : t,
-      ),
-    );
-    setQueue((prev) =>
-      prev.map((t) =>
-        t.videoId === videoId && t.durationSec !== durationSec
-          ? { ...t, durationSec }
-          : t,
-      ),
-    );
-    setCurrentTrack((prev) =>
-      prev.videoId === videoId && prev.durationSec !== durationSec
-        ? { ...prev, durationSec }
-        : prev,
-    );
-  }, []);
+  const updateTrackMeta = useCallback(
+    (videoId: string, durationSec?: number | null, thumbnailUrl?: string | null) => {
+      const validDur = durationSec && durationSec > 0 ? durationSec : null;
+      const validThumb = thumbnailUrl && thumbnailUrl.trim() ? thumbnailUrl : null;
+      if (!validDur && !validThumb) return;
+
+      const patch = (t: Track): Track => {
+        if (t.videoId !== videoId) return t;
+        const needsDur = validDur !== null && t.durationSec !== validDur;
+        const needsThumb =
+          validThumb !== null &&
+          (!t.thumbnailUrl ||
+            t.thumbnailUrl.includes("sqp=") ||
+            t.thumbnailUrl.includes("=w120") ||
+            t.thumbnailUrl.includes("/hqdefault") ||
+            t.thumbnailUrl.includes("/mqdefault"));
+        if (!needsDur && !needsThumb) return t;
+        return {
+          ...t,
+          durationSec: needsDur ? validDur! : t.durationSec,
+          thumbnailUrl: needsThumb ? validThumb! : t.thumbnailUrl,
+        };
+      };
+
+      setHomeTracks((prev) => prev.map(patch));
+      setQueue((prev) => prev.map(patch));
+      setCurrentTrack(patch);
+    },
+    [],
+  );
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -298,11 +325,10 @@ export function App() {
                   url: stream.url,
                   qualityLabel: stream.qualityLabel,
                   durationSec: stream.durationSec,
+                  thumbnailUrl: stream.thumbnailUrl,
                   expiresAt: Date.now() + 20 * 60 * 1000,
                 });
-                if (stream.durationSec) {
-                  updateTrackDuration(t.videoId!, stream.durationSec);
-                }
+                updateTrackMeta(t.videoId!, stream.durationSec, stream.thumbnailUrl);
               })
               .catch(() => {});
           });
@@ -330,11 +356,14 @@ export function App() {
         setSyncingLibrary(false);
       }
     },
-    [showToast],
+    [showToast, updateTrackMeta],
   );
 
   const stopAllAudio = useCallback(() => {
     playRequestIdRef.current += 1;
+    contextVersionRef.current += 1;
+    radioPoolRef.current = [];
+    radioLoadingRef.current = false;
     if (hoverPrefetchTimerRef.current) {
       window.clearTimeout(hoverPrefetchTimerRef.current);
       hoverPrefetchTimerRef.current = null;
@@ -353,6 +382,7 @@ export function App() {
       }
     }
 
+    setQueueMode("collection");
     setIsPlaying(false);
     setAudioLoading(false);
     setCurrentTimeSec(0);
@@ -475,6 +505,10 @@ export function App() {
       const reqId = ++playRequestIdRef.current;
 
       if (options?.contextQueue) {
+        contextVersionRef.current += 1;
+        radioPoolRef.current = [];
+        radioLoadingRef.current = false;
+
         const base = options.contextQueue.length > 0 ? options.contextQueue : [track];
         const hasGivenIdx =
           typeof options.queueIndex === "number" &&
@@ -488,6 +522,7 @@ export function App() {
         const nextIdx = existingIdx >= 0 ? existingIdx : 0;
         setQueue(nextQueue);
         setQueueIndex(nextIdx);
+        setQueueMode(options.mode ?? "collection");
       } else if (typeof options?.queueIndex === "number") {
         setQueueIndex(Math.max(0, options.queueIndex));
       } else if (!forceYtDlp && queueLenRef.current === 0) {
@@ -532,8 +567,8 @@ export function App() {
             setQualityLabel(cached.qualityLabel);
             if (cached.durationSec) {
               setAudioDurationSec(cached.durationSec);
-              updateTrackDuration(track.videoId, cached.durationSec);
             }
+            updateTrackMeta(track.videoId, cached.durationSec, cached.thumbnailUrl);
           }
           standbyAudio.currentTime = 0;
           standbyAudio.volume = isMuted ? 0 : volume / 100;
@@ -558,8 +593,8 @@ export function App() {
         if (cached && cached.expiresAt > Date.now()) {
           if (cached.durationSec) {
             setAudioDurationSec(cached.durationSec);
-            updateTrackDuration(track.videoId, cached.durationSec);
           }
+          updateTrackMeta(track.videoId, cached.durationSec, cached.thumbnailUrl);
           setQualityLabel(cached.qualityLabel);
           loadedVideoIdRef.current = track.videoId;
           setAudioLoading(false);
@@ -598,13 +633,14 @@ export function App() {
           url: stream.url,
           qualityLabel: stream.qualityLabel,
           durationSec: stream.durationSec,
+          thumbnailUrl: stream.thumbnailUrl,
           expiresAt: Date.now() + 20 * 60 * 1000,
         });
 
         if (stream.durationSec) {
           setAudioDurationSec(stream.durationSec);
-          updateTrackDuration(track.videoId, stream.durationSec);
         }
+        updateTrackMeta(track.videoId, stream.durationSec, stream.thumbnailUrl);
 
         setQualityLabel(stream.qualityLabel);
         loadedVideoIdRef.current = track.videoId;
@@ -632,7 +668,50 @@ export function App() {
         }
       }
     },
-    [getActiveAudio, getAudioBySlot, isMuted, showToast, updateTrackDuration, volume],
+    [getActiveAudio, getAudioBySlot, isMuted, showToast, updateTrackMeta, volume],
+  );
+
+  const fetchNextSimilarTrack = useCallback(
+    async (
+      seedTrack: Track,
+      excludeIds: Set<string>,
+      expectedVersion: number,
+    ): Promise<Track | null> => {
+      while (radioPoolRef.current.length > 0) {
+        const candidate = radioPoolRef.current.shift()!;
+        if (
+          !excludeIds.has(candidate.id) &&
+          !(candidate.videoId && excludeIds.has(candidate.videoId))
+        ) {
+          return candidate;
+        }
+      }
+
+      if (!seedTrack.videoId || radioLoadingRef.current) return null;
+      radioLoadingRef.current = true;
+
+      try {
+        const dtos = await getYtmRadioMix(seedTrack.videoId);
+        if (contextVersionRef.current !== expectedVersion) return null;
+
+        const candidates = dtos
+          .map(dtoToTrack)
+          .filter(
+            (t) =>
+              !excludeIds.has(t.id) &&
+              !(t.videoId && excludeIds.has(t.videoId)),
+          );
+        if (candidates.length === 0) return null;
+
+        radioPoolRef.current = candidates.slice(1);
+        return candidates[0];
+      } catch {
+        return null;
+      } finally {
+        radioLoadingRef.current = false;
+      }
+    },
+    [],
   );
 
   const prefetchTrackStream = useCallback(
@@ -666,11 +745,10 @@ export function App() {
           url: stream.url,
           qualityLabel: stream.qualityLabel,
           durationSec: stream.durationSec,
+          thumbnailUrl: stream.thumbnailUrl,
           expiresAt: Date.now() + 20 * 60 * 1000,
         });
-        if (stream.durationSec) {
-          updateTrackDuration(vid, stream.durationSec);
-        }
+        updateTrackMeta(vid, stream.durationSec, stream.thumbnailUrl);
         if (warmAudioBuffer && standbyAudio) {
           standbyVideoIdRef.current = vid;
           standbyAudio.src = stream.url;
@@ -682,7 +760,7 @@ export function App() {
         inFlightPrefetchRef.current.delete(vid);
       }
     },
-    [getAudioBySlot, updateTrackDuration],
+    [getAudioBySlot, updateTrackMeta],
   );
 
   const schedulePrefetchTrack = useCallback(
@@ -743,6 +821,45 @@ export function App() {
   }, [currentTrack.id, currentTrack.videoId, prefetchTrackStream, queue, queueIndex, repeat]);
 
   useEffect(() => {
+    if (
+      queueMode !== "radio" ||
+      repeat ||
+      !currentTrack.videoId ||
+      queue.length === 0
+    ) {
+      return;
+    }
+
+    const activeIdx = resolveQueueIndex(queue, queueIndex, currentTrack.id);
+    if (activeIdx < queue.length - 1) return;
+
+    const versionAtStart = contextVersionRef.current;
+    const excludeIds = new Set<string>();
+    for (const item of queue) {
+      excludeIds.add(item.id);
+      if (item.videoId) excludeIds.add(item.videoId);
+    }
+
+    void fetchNextSimilarTrack(currentTrack, excludeIds, versionAtStart).then(
+      (nextSim) => {
+        if (!nextSim || contextVersionRef.current !== versionAtStart) return;
+        setQueue((prev) => {
+          if (
+            prev.some(
+              (t) =>
+                t.id === nextSim.id ||
+                (nextSim.videoId && t.videoId === nextSim.videoId),
+            )
+          ) {
+            return prev;
+          }
+          return [...prev, nextSim];
+        });
+      },
+    );
+  }, [currentTrack, fetchNextSimilarTrack, queue, queueIndex, queueMode, repeat]);
+
+  useEffect(() => {
     if (!isPlaying || !currentTrack.videoId) return;
     const timer = window.setInterval(() => {
       const audio = getActiveAudio();
@@ -796,12 +913,47 @@ export function App() {
         audio.pause();
       }
       setIsPlaying(false);
-      setCurrentTimeSec(0);
+
+      if (!currentTrack.videoId) {
+        setCurrentTimeSec(0);
+        return;
+      }
+
+      const versionAtStart = contextVersionRef.current;
+      const excludeIds = new Set<string>();
+      for (const item of queue) {
+        excludeIds.add(item.id);
+        if (item.videoId) excludeIds.add(item.videoId);
+      }
+
+      void fetchNextSimilarTrack(currentTrack, excludeIds, versionAtStart).then(
+        (nextSim) => {
+          if (!nextSim || contextVersionRef.current !== versionAtStart) {
+            setCurrentTimeSec(0);
+            return;
+          }
+          const baseQueue = queueRef.current;
+          const idx = baseQueue.length;
+          setQueueMode("radio");
+          setQueue([...baseQueue, nextSim]);
+          setQueueIndex(idx);
+          void startTrackPlayback(nextSim, { queueIndex: idx });
+        },
+      );
       return;
     }
 
     void startTrackPlayback(queue[nextIdx], { queueIndex: nextIdx });
-  }, [currentTrack.id, getActiveAudio, queue, queueIndex, repeat, shuffle, startTrackPlayback]);
+  }, [
+    currentTrack,
+    fetchNextSimilarTrack,
+    getActiveAudio,
+    queue,
+    queueIndex,
+    repeat,
+    shuffle,
+    startTrackPlayback,
+  ]);
 
   const handlePrev = useCallback(() => {
     if (queue.length === 0) return;
@@ -1068,7 +1220,7 @@ export function App() {
       homeTracks.find((t) => t.playlistName.toLowerCase() === mix.title.toLowerCase()) ??
       homeTracks[1] ??
       homeTracks[0];
-    if (found) void startTrackPlayback(found, { contextQueue: [found] });
+    if (found) void startTrackPlayback(found, { contextQueue: [found], mode: "radio" });
   };
 
   const handleCreatePlaylist = () => {
@@ -1131,6 +1283,9 @@ export function App() {
 
   const handleClearQueue = useCallback(() => {
     playRequestIdRef.current += 1;
+    contextVersionRef.current += 1;
+    radioPoolRef.current = [];
+    radioLoadingRef.current = false;
     loadedVideoIdRef.current = null;
     standbyVideoIdRef.current = null;
     for (const audio of [audioARef.current, audioBRef.current]) {
@@ -1142,6 +1297,7 @@ export function App() {
     }
     setQueue([]);
     setQueueIndex(0);
+    setQueueMode("collection");
     setIsPlaying(false);
     setAudioLoading(false);
     setCurrentTimeSec(0);
@@ -1318,7 +1474,7 @@ export function App() {
           const rounded = Math.round(d);
           setAudioDurationSec(rounded);
           if (currentTrack.videoId) {
-            updateTrackDuration(currentTrack.videoId, rounded);
+            updateTrackMeta(currentTrack.videoId, rounded, null);
           }
         }
       }}
@@ -1512,6 +1668,7 @@ export function App() {
                   void startTrackPlayback(track, {
                     contextQueue: contextTracks ?? [track],
                     queueIndex: idx,
+                    mode: contextTracks && contextTracks.length > 1 ? "collection" : "radio",
                   })
                 }
                 onOpenBrowseItem={(item) => void openPlaylistOrBrowseItem(item, false)}
@@ -1541,6 +1698,10 @@ export function App() {
                   void startTrackPlayback(track, {
                     contextQueue: contextTracks,
                     queueIndex: idx,
+                    mode:
+                      selectedPlaylist || (contextTracks && contextTracks.length > 1)
+                        ? "collection"
+                        : "radio",
                   })
                 }
                 onPlayMix={handlePlayMix}
@@ -1649,10 +1810,16 @@ export function App() {
               }
             }
             if (contextMenu.playlist) {
-              void startTrackPlayback(track, { contextQueue: playlistTracks });
+              void startTrackPlayback(track, {
+                contextQueue: playlistTracks,
+                mode: "collection",
+              });
               return;
             }
-            void startTrackPlayback(track, { contextQueue: [track] });
+            void startTrackPlayback(track, {
+              contextQueue: [track],
+              mode: "radio",
+            });
           }}
           onPlayNext={handlePlayNext}
           onAddToQueue={handleAddToQueue}

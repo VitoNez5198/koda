@@ -25,7 +25,7 @@ fn shared_client() -> &'static reqwest::Client {
 
 #[derive(Default)]
 pub struct StreamCache {
-    entries: Mutex<HashMap<(String, String), (String, Option<u64>, Instant)>>,
+    entries: Mutex<HashMap<(String, String), (String, Option<u64>, Option<String>, Instant)>>,
 }
 
 #[derive(Default)]
@@ -125,6 +125,7 @@ pub struct ResolvedStream {
     pub url: String,
     pub quality_label: String,
     pub duration_sec: Option<u64>,
+    pub thumbnail_url: Option<String>,
 }
 
 async fn innertube_post(app: &AppHandle, endpoint: &str, mut payload: Value) -> Result<Value, String> {
@@ -215,9 +216,22 @@ fn upgrade_thumbnail_url(raw: &str) -> String {
             let tail = &normalized[slash_idx..];
             if let Some(eq_rel) = tail.find("=w").or_else(|| tail.find("=s")) {
                 let prefix = &normalized[..slash_idx + eq_rel];
-                return format!("{prefix}=w544-h544-l90-rj");
+                return format!("{prefix}=w800-h800-l90-rj");
             }
         }
+    }
+    if normalized.contains("i.ytimg.com") || normalized.contains("i9.ytimg.com") {
+        let base = normalized.split('?').next().unwrap_or(&normalized);
+        if base.ends_with("/default.jpg")
+            || base.ends_with("/mqdefault.jpg")
+            || base.ends_with("/hqdefault.jpg")
+        {
+            if let Some(slash_idx) = base.rfind('/') {
+                let prefix = &base[..slash_idx];
+                return format!("{prefix}/sddefault.jpg");
+            }
+        }
+        return base.to_string();
     }
     normalized
 }
@@ -232,8 +246,13 @@ fn extract_best_thumbnail(val: &Value) -> Option<String> {
         .and_then(|t| t.as_array())?;
 
     thumbs
-        .last()
-        .and_then(|t| t.get("url"))
+        .iter()
+        .enumerate()
+        .max_by_key(|(idx, t)| {
+            let w = t.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
+            (w, *idx)
+        })
+        .and_then(|(_, t)| t.get("url"))
         .and_then(|u| u.as_str())
         .map(upgrade_thumbnail_url)
 }
@@ -1106,7 +1125,7 @@ async fn query_visionos(
     video_id: &str,
     quality: &str,
     visitor_data: &str,
-) -> Result<(String, Option<u64>), String> {
+) -> Result<(String, Option<u64>, Option<String>), String> {
     let client = shared_client();
     let payload = json!({
         "videoId": video_id,
@@ -1165,6 +1184,11 @@ async fn query_visionos(
         })
         .filter(|d| *d > 0);
 
+    let thumbnail_url = val
+        .get("videoDetails")
+        .and_then(|v| v.get("thumbnail"))
+        .and_then(extract_best_thumbnail);
+
     let formats = val
         .get("streamingData")
         .and_then(|s| s.get("adaptiveFormats"))
@@ -1219,11 +1243,14 @@ async fn query_visionos(
     };
 
     chosen
-        .map(|(_, u)| (u.clone(), duration_sec))
+        .map(|(_, u)| (u.clone(), duration_sec, thumbnail_url))
         .ok_or_else(|| "No se pudo elegir stream de audio".to_string())
 }
 
-async fn resolve_via_innertube_visionos(video_id: &str, quality: &str) -> Result<(String, Option<u64>), String> {
+async fn resolve_via_innertube_visionos(
+    video_id: &str,
+    quality: &str,
+) -> Result<(String, Option<u64>, Option<String>), String> {
     let visitor = get_visitor_data(false).await?;
     match query_visionos(video_id, quality, &visitor).await {
         Ok(res) => Ok(res),
@@ -1266,12 +1293,15 @@ pub async fn resolve_audio_stream(
 
     if !bypass {
         if let Ok(guard) = state.entries.lock() {
-            if let Some((cached_url, cached_dur, ts)) = guard.get(&(video_id.clone(), q_key.clone())) {
+            if let Some((cached_url, cached_dur, cached_thumb, ts)) =
+                guard.get(&(video_id.clone(), q_key.clone()))
+            {
                 if ts.elapsed() < STREAM_TTL {
                     return Ok(ResolvedStream {
                         url: cached_url.clone(),
                         quality_label,
                         duration_sec: *cached_dur,
+                        thumbnail_url: cached_thumb.clone(),
                     });
                 }
             }
@@ -1284,24 +1314,105 @@ pub async fn resolve_audio_stream(
         "bestaudio[ext=m4a]/bestaudio"
     };
 
-    let (url, duration_sec) = if !bypass {
+    let (url, duration_sec, thumbnail_url) = if !bypass {
         match resolve_via_innertube_visionos(&video_id, &q_key).await {
-            Ok((direct_url, dur)) => (direct_url, dur),
-            Err(_) => (fallback_yt_dlp(&app, &video_id, format_str).await?, None),
+            Ok((direct_url, dur, thumb)) => (direct_url, dur, thumb),
+            Err(_) => (fallback_yt_dlp(&app, &video_id, format_str).await?, None, None),
         }
     } else {
-        (fallback_yt_dlp(&app, &video_id, format_str).await?, None)
+        (fallback_yt_dlp(&app, &video_id, format_str).await?, None, None)
     };
 
     if let Ok(mut guard) = state.entries.lock() {
-        guard.insert((video_id, q_key), (url.clone(), duration_sec, Instant::now()));
+        guard.insert(
+            (video_id, q_key),
+            (url.clone(), duration_sec, thumbnail_url.clone(), Instant::now()),
+        );
     }
 
     Ok(ResolvedStream {
         url,
         quality_label,
         duration_sec,
+        thumbnail_url,
     })
+}
+
+#[tauri::command]
+pub async fn get_ytm_radio_mix(
+    app: AppHandle,
+    video_id: String,
+) -> Result<Vec<YtmTrack>, String> {
+    if video_id.is_empty()
+        || !video_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("ID de pista inválido".to_string());
+    }
+
+    let payload = json!({
+        "videoId": video_id,
+        "playlistId": format!("RDAMVM{video_id}"),
+        "isAudioOnly": true,
+        "enablePersistentPlaylistPanel": true,
+    });
+
+    let json_val = innertube_post(&app, "next", payload).await?;
+    let mut panel_items = Vec::new();
+    collect_keyed_objects(&json_val, "playlistPanelVideoRenderer", &mut panel_items);
+
+    let mut tracks: Vec<YtmTrack> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    seen.insert(video_id);
+
+    for item in panel_items {
+        let Some(vid) = item.get("videoId").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if vid.is_empty() || !seen.insert(vid.to_string()) {
+            continue;
+        }
+        let Some(title) = item.get("title").and_then(extract_runs_text) else {
+            continue;
+        };
+
+        let artist = item
+            .get("shortBylineText")
+            .and_then(extract_runs_text)
+            .or_else(|| {
+                item.get("longBylineText")
+                    .and_then(extract_runs_text)
+                    .and_then(|s| s.split(['•', '·']).next().map(|a| a.trim().to_string()))
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "YouTube Music".to_string());
+
+        let duration_sec = item
+            .get("lengthText")
+            .and_then(extract_runs_text)
+            .map(|s| parse_duration_str(&s))
+            .unwrap_or(0);
+
+        let thumbnail_url = item.get("thumbnail").and_then(extract_best_thumbnail);
+
+        tracks.push(YtmTrack {
+            id: vid.to_string(),
+            video_id: vid.to_string(),
+            title,
+            artist,
+            album: String::new(),
+            duration_sec,
+            thumbnail_url,
+            playlist_name: "Mix automático".to_string(),
+        });
+
+        if tracks.len() >= 25 {
+            break;
+        }
+    }
+
+    Ok(tracks)
 }
 
 fn clean_track_title(title: &str) -> String {

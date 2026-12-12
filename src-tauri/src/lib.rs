@@ -22,6 +22,7 @@ pub fn run() {
             ytmusic::get_ytm_playlist_tracks,
             ytmusic::search_ytm,
             ytmusic::resolve_audio_stream,
+            ytmusic::get_ytm_radio_mix,
             ytmusic::get_lyrics,
         ])
         .run(tauri::generate_context!())

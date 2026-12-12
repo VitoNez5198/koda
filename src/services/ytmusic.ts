@@ -64,6 +64,7 @@ export interface ResolvedStream {
   url: string;
   qualityLabel: string;
   durationSec?: number | null;
+  thumbnailUrl?: string | null;
 }
 
 export interface YtmLyricLineDto {
@@ -170,6 +171,10 @@ export async function resolveAudioStream(
     quality,
     forceYtDlp,
   });
+}
+
+export async function getYtmRadioMix(videoId: string): Promise<YtmTrackDto[]> {
+  return invoke<YtmTrackDto[]>("get_ytm_radio_mix", { videoId });
 }
 
 export async function getLyrics(

@@ -82,18 +82,17 @@ export function SearchView({
         playlistName: "Búsqueda",
         lyrics: [{ timeSec: 0, text: `${top.title} — ${top.subtitle}` }],
       };
-      const tail = songs.filter((s) => s.id !== topTrack.id);
-      onPlayTrack(topTrack, [topTrack, ...tail], 0);
+      onPlayTrack(topTrack, [topTrack], 0);
       return;
     }
     if (songs[0]) {
-      onPlayTrack(songs[0], songs, 0);
+      onPlayTrack(songs[0], [songs[0]], 0);
     }
   };
 
   const renderTrackList = (items: Track[]) => (
     <div className="search-songs-card">
-      {items.map((track, idx) => {
+      {items.map((track) => {
         const isActive = track.id === currentTrackId;
         const isMenuOpen = track.id === activeMenuTrackId;
         return (
@@ -104,14 +103,14 @@ export function SearchView({
             className={`track-row ${isActive ? "track-row--active" : ""} ${
               isMenuOpen ? "track-row--menu-open" : ""
             }`}
-            onClick={() => onPlayTrack(track, items, idx)}
+            onClick={() => onPlayTrack(track, [track], 0)}
             onMouseDown={() => onPrefetchTrack?.(track)}
             onMouseEnter={() => onPrefetchTrack?.(track)}
             onMouseLeave={() => onCancelPrefetch?.()}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
-                onPlayTrack(track, items, idx);
+                onPlayTrack(track, [track], 0);
               }
             }}
             onContextMenu={(e) => {
