@@ -51,8 +51,6 @@ const GUEST_ACCOUNT: YtmAccount = {
   avatarUrl: null,
 };
 
-const LOCAL_PROFILE_KEY = "soniq.localProfileName";
-
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -75,14 +73,6 @@ export function App() {
   const [theme, setTheme] = useState<ThemeSettings>(() => loadTheme());
   const [account, setAccount] = useState<YtmAccount>(GUEST_ACCOUNT);
   const [authChecked, setAuthChecked] = useState<boolean>(() => !isTauriRuntime());
-  const [localSessionActive, setLocalSessionActive] = useState<boolean>(false);
-  const [localProfileName, setLocalProfileName] = useState<string>(() => {
-    try {
-      return localStorage.getItem(LOCAL_PROFILE_KEY) ?? "";
-    } catch {
-      return "";
-    }
-  });
   const [loginPending, setLoginPending] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -363,7 +353,6 @@ export function App() {
         .then((acc) => {
           setAccount(acc);
           if (acc.connected) {
-            setLocalSessionActive(false);
             void syncAccountData(false);
           }
         })
@@ -379,11 +368,9 @@ export function App() {
         setLoginPending(false);
         setAuthChecked(true);
         if (next.connected) {
-          setLocalSessionActive(false);
           void syncAccountData(true);
         } else {
           stopAllAudio();
-          setLocalSessionActive(false);
           setPlaylists(INITIAL_PLAYLISTS);
           setHomeTracks(INITIAL_TRACKS);
           setQuickAccess(QUICK_ACCESS);
@@ -769,8 +756,8 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [currentTrack.durationSec, currentTrack.videoId, handleNext, isPlaying, repeat]);
 
-  const showLoginScreen = authChecked && !account.connected && !localSessionActive;
-  const showPlayer = authChecked && !showLoginScreen;
+  const showLoginScreen = authChecked && !account.connected;
+  const showPlayer = authChecked && account.connected;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -821,35 +808,9 @@ export function App() {
     }
   };
 
-  const handleEnterLocalProfile = (profileName: string, remember: boolean) => {
-    const cleanName = profileName.trim() || "Invitado";
-    setLocalProfileName(cleanName);
-    try {
-      if (remember) {
-        localStorage.setItem(LOCAL_PROFILE_KEY, cleanName);
-      } else {
-        localStorage.removeItem(LOCAL_PROFILE_KEY);
-      }
-    } catch {
-      // Ignorar si localStorage no está disponible
-    }
-    setAuthError(null);
-    setPlaylists(INITIAL_PLAYLISTS);
-    setHomeTracks(INITIAL_TRACKS);
-    setQuickAccess(QUICK_ACCESS);
-    setMixes(TODAY_MIXES);
-    setQueue(INITIAL_TRACKS);
-    setCurrentTrack(INITIAL_TRACKS[0]);
-    setLyricsLines(INITIAL_TRACKS[0].lyrics);
-    setLyricsSynced(true);
-    setLyricsSource("Letras de ejemplo");
-    setLocalSessionActive(true);
-  };
-
   const handleLogout = async () => {
     setAuthError(null);
     stopAllAudio();
-    setLocalSessionActive(false);
     setPlaylists(INITIAL_PLAYLISTS);
     setHomeTracks(INITIAL_TRACKS);
     setQuickAccess(QUICK_ACCESS);
@@ -1252,46 +1213,37 @@ export function App() {
     />
   );
 
-  const headerAccount: YtmAccount = account.connected
-    ? account
-    : {
-        ...GUEST_ACCOUNT,
-        name: localProfileName || "Invitado",
-      };
-
   return (
     <div className="app-shell">
       <LiquidGlassDefs enabled={theme.liquidGlass} />
       {renderAudioSlot(0, audioARef)}
       {renderAudioSlot(1, audioBRef)}
 
-      <div className="backdrop-layer" aria-hidden="true">
-        <div
-          className="backdrop-artwork"
-          style={
-            theme.dynamicBackdrop && showPlayer
-              ? currentTrack.thumbnailUrl
-                ? {
-                    backgroundImage: `url("${currentTrack.thumbnailUrl}")`,
-                    backgroundSize: "cover",
-                    backgroundPosition: "center",
-                  }
-                : { background: currentTrack.coverGradient }
-              : { background: "none" }
-          }
-        />
-        <div className="backdrop-gradient" />
-      </div>
+      {showPlayer && (
+        <div className="backdrop-layer" aria-hidden="true">
+          <div
+            className="backdrop-artwork"
+            style={
+              theme.dynamicBackdrop
+                ? currentTrack.thumbnailUrl
+                  ? {
+                      backgroundImage: `url("${currentTrack.thumbnailUrl}")`,
+                      backgroundSize: "cover",
+                      backgroundPosition: "center",
+                    }
+                  : { background: currentTrack.coverGradient }
+                : { background: "none" }
+            }
+          />
+          <div className="backdrop-gradient" />
+        </div>
+      )}
 
       {!authChecked ? null : showLoginScreen ? (
         <LoginView
-          theme={theme}
-          initialLocalName={localProfileName}
           authError={authError}
           loginPending={loginPending}
-          onSelectPreset={handleSelectPreset}
           onLoginGoogle={() => void handleLoginGoogle(true)}
-          onEnterLocalProfile={handleEnterLocalProfile}
         />
       ) : (
         <>
@@ -1325,7 +1277,7 @@ export function App() {
             onSelectPreset={handleSelectPreset}
             onCustomAccent={handleCustomAccent}
             onToggleLiquidGlass={handleToggleLiquidGlass}
-            account={headerAccount}
+            account={account}
             authError={authError}
             onLoginGoogle={handleLoginGoogle}
             onLogout={handleLogout}

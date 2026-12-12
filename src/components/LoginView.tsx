@@ -1,27 +1,178 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useState } from "react";
-import checkIcon from "../assets/icons/check.svg";
-import loginIcon from "../assets/icons/login.svg";
+import { CSSProperties, useEffect, useState } from "react";
+import afterHoursImg from "../assets/albums/after-hours.jpg";
+import atadoATuAmorImg from "../assets/albums/atado-a-tu-amor.jpg";
+import dtmfImg from "../assets/albums/dtmf.jpg";
+import formulaOfLoveImg from "../assets/albums/formula-of-love.jpg";
+import fromZeroImg from "../assets/albums/from-zero.jpg";
+import futureNostalgiaImg from "../assets/albums/future-nostalgia.jpg";
+import hitMeHardAndSoftImg from "../assets/albums/hit-me-hard-and-soft.jpg";
+import hybridTheoryImg from "../assets/albums/hybrid-theory.jpg";
+import laTrenzaImg from "../assets/albums/la-trenza.jpg";
+import losExtraterrestresImg from "../assets/albums/los-extraterrestres.jpg";
+import mapOfTheSoul7Img from "../assets/albums/map-of-the-soul-7.jpg";
+import sourImg from "../assets/albums/sour.jpg";
+import unVeranoSinTiImg from "../assets/albums/un-verano-sin-ti.jpg";
 import soniqMarkIcon from "../assets/icons/soniq-mark.svg";
-import tabLocalIcon from "../assets/icons/tab-local.svg";
-import tabYtmIcon from "../assets/icons/tab-ytm.svg";
-import { ACCENT_PRESETS, ThemeSettings } from "../data/theme";
 import {
   handleLiquidPointerLeave,
   handleLiquidPointerMove,
 } from "../utils/liquidSpecular";
 
 interface LoginViewProps {
-  theme: ThemeSettings;
-  initialLocalName: string;
   authError: string | null;
   loginPending: boolean;
-  onSelectPreset: (presetId: string) => void;
   onLoginGoogle: () => void;
-  onEnterLocalProfile: (profileName: string, remember: boolean) => void;
 }
 
-type AccessMode = "ytm" | "local";
+interface CollageAlbum {
+  id: string;
+  title: string;
+  cover: string;
+  left: string;
+  top: string;
+  width: string;
+  rot: number;
+  zIndex: number;
+  hasVinyl?: boolean;
+}
+
+const COLLAGE_ALBUMS: CollageAlbum[] = [
+  {
+    id: "hybrid-theory",
+    title: "Hybrid Theory — Linkin Park",
+    cover: hybridTheoryImg,
+    left: "56%",
+    top: "7%",
+    width: "17.5%",
+    rot: -10,
+    zIndex: 4,
+  },
+  {
+    id: "un-verano-sin-ti",
+    title: "Un Verano Sin Ti — Bad Bunny",
+    cover: unVeranoSinTiImg,
+    left: "72%",
+    top: "4%",
+    width: "18%",
+    rot: 11,
+    zIndex: 7,
+  },
+  {
+    id: "future-nostalgia",
+    title: "Future Nostalgia — Dua Lipa",
+    cover: futureNostalgiaImg,
+    left: "87%",
+    top: "14%",
+    width: "17%",
+    rot: 14,
+    zIndex: 5,
+  },
+  {
+    id: "la-trenza",
+    title: "La Trenza — Mon Laferte",
+    cover: laTrenzaImg,
+    left: "46%",
+    top: "39%",
+    width: "14.5%",
+    rot: -14,
+    zIndex: 3,
+  },
+  {
+    id: "hit-me-hard-and-soft",
+    title: "HIT ME HARD AND SOFT — Billie Eilish",
+    cover: hitMeHardAndSoftImg,
+    left: "57%",
+    top: "39%",
+    width: "16%",
+    rot: -7,
+    zIndex: 5,
+  },
+  {
+    id: "los-extraterrestres",
+    title: "Los Extraterrestres — Wisin y Yandel",
+    cover: losExtraterrestresImg,
+    left: "69%",
+    top: "36%",
+    width: "15.5%",
+    rot: 6,
+    zIndex: 4,
+  },
+  {
+    id: "map-of-the-soul-7",
+    title: "MAP OF THE SOUL : 7 — BTS",
+    cover: mapOfTheSoul7Img,
+    left: "84%",
+    top: "40%",
+    width: "18%",
+    rot: 22,
+    zIndex: 6,
+    hasVinyl: true,
+  },
+  {
+    id: "atado-a-tu-amor",
+    title: "Atado a Tu Amor — Chayanne",
+    cover: atadoATuAmorImg,
+    left: "53%",
+    top: "57%",
+    width: "14%",
+    rot: -16,
+    zIndex: 4,
+  },
+  {
+    id: "after-hours",
+    title: "After Hours — The Weeknd",
+    cover: afterHoursImg,
+    left: "73%",
+    top: "51%",
+    width: "16.5%",
+    rot: 5,
+    zIndex: 8,
+    hasVinyl: true,
+  },
+  {
+    id: "from-zero",
+    title: "From Zero — Linkin Park",
+    cover: fromZeroImg,
+    left: "40%",
+    top: "67%",
+    width: "16%",
+    rot: -12,
+    zIndex: 6,
+    hasVinyl: true,
+  },
+  {
+    id: "sour",
+    title: "SOUR — Olivia Rodrigo",
+    cover: sourImg,
+    left: "59%",
+    top: "77%",
+    width: "15.5%",
+    rot: -2,
+    zIndex: 10,
+  },
+  {
+    id: "formula-of-love",
+    title: "Formula of Love — TWICE",
+    cover: formulaOfLoveImg,
+    left: "72%",
+    top: "73%",
+    width: "14.5%",
+    rot: 8,
+    zIndex: 9,
+  },
+  {
+    id: "dtmf",
+    title: "DeBÍ TiRAR MáS FOToS — Bad Bunny",
+    cover: dtmfImg,
+    left: "81%",
+    top: "76%",
+    width: "16.5%",
+    rot: -5,
+    zIndex: 11,
+    hasVinyl: true,
+  },
+];
 
 function withWindow(action: (win: ReturnType<typeof getCurrentWindow>) => Promise<void>) {
   try {
@@ -33,17 +184,10 @@ function withWindow(action: (win: ReturnType<typeof getCurrentWindow>) => Promis
 }
 
 export function LoginView({
-  theme,
-  initialLocalName,
   authError,
   loginPending,
-  onSelectPreset,
   onLoginGoogle,
-  onEnterLocalProfile,
 }: LoginViewProps) {
-  const [mode, setMode] = useState<AccessMode>("ytm");
-  const [localName, setLocalName] = useState<string>(initialLocalName);
-  const [remember, setRemember] = useState<boolean>(true);
   const [isMaximized, setIsMaximized] = useState<boolean>(false);
 
   useEffect(() => {
@@ -70,330 +214,168 @@ export function LoginView({
     };
   }, []);
 
-  const previewPresets = ACCENT_PRESETS.slice(0, 5);
-  const activePreset = ACCENT_PRESETS.find((p) => p.id === theme.presetId);
-  const previewName = localName.trim() || (mode === "ytm" ? "Tu cuenta" : "Invitado");
-  const previewInitial = previewName.slice(0, 1).toUpperCase();
-
-  const handleHeaderDoubleClick = (event: React.MouseEvent<HTMLElement>) => {
+  const handleBarDoubleClick = (event: React.MouseEvent<HTMLElement>) => {
     const target = event.target as HTMLElement;
     if (target.closest("button")) return;
     withWindow((w) => w.toggleMaximize());
   };
 
   return (
-    <div className="login-screen">
-      <header
-        className="login-header"
+    <div className="login-stage">
+      <div
+        className="login-winbar"
         data-tauri-drag-region
-        onDoubleClick={handleHeaderDoubleClick}
-        onPointerMove={handleLiquidPointerMove}
-        onPointerLeave={handleLiquidPointerLeave}
+        onDoubleClick={handleBarDoubleClick}
       >
-        <div className="login-header__left" data-tauri-drag-region>
-          <div className="login-brand-square" aria-hidden="true">
-            <img src={soniqMarkIcon} width={15} height={15} alt="" />
-          </div>
-          <span className="brand-name">Soniq</span>
-          <span className="login-badge">YouTube Music Nativo</span>
-        </div>
+        <div className="login-winbar__spacer" data-tauri-drag-region />
+        <div className="win-controls" aria-label="Controles de ventana">
+          <button
+            type="button"
+            className="win-btn"
+            title="Minimizar"
+            aria-label="Minimizar ventana"
+            onClick={() => withWindow((w) => w.minimize())}
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <path d="M1 5h8" stroke="currentColor" strokeWidth="1.1" />
+            </svg>
+          </button>
 
-        <div className="login-header__right">
-          <span className="login-version">Uso local · v1.4</span>
-          <div className="win-divider" aria-hidden="true" />
-          <div className="win-controls" aria-label="Controles de ventana">
-            <button
-              type="button"
-              className="win-btn"
-              title="Minimizar"
-              aria-label="Minimizar ventana"
-              onClick={() => withWindow((w) => w.minimize())}
-            >
-              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-                <path d="M1 5h8" stroke="currentColor" strokeWidth="1.1" />
-              </svg>
-            </button>
-
-            <button
-              type="button"
-              className="win-btn"
-              title={isMaximized ? "Restaurar" : "Maximizar"}
-              aria-label={isMaximized ? "Restaurar ventana" : "Maximizar ventana"}
-              onClick={() => withWindow((w) => w.toggleMaximize())}
-            >
-              {isMaximized ? (
-                <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-                  <path
-                    d="M2.5 3.5h4.5v4.5H2.5zM3.5 3.5V2h4.5v4.5H7"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.05"
-                  />
-                </svg>
-              ) : (
-                <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-                  <rect
-                    x="1.5"
-                    y="1.5"
-                    width="7"
-                    height="7"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.05"
-                  />
-                </svg>
-              )}
-            </button>
-
-            <button
-              type="button"
-              className="win-btn win-btn--close"
-              title="Cerrar"
-              aria-label="Cerrar ventana"
-              onClick={() => withWindow((w) => w.close())}
-            >
+          <button
+            type="button"
+            className="win-btn"
+            title={isMaximized ? "Restaurar" : "Maximizar"}
+            aria-label={isMaximized ? "Restaurar ventana" : "Maximizar ventana"}
+            onClick={() => withWindow((w) => w.toggleMaximize())}
+          >
+            {isMaximized ? (
               <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
                 <path
-                  d="M1.5 1.5l7 7M8.5 1.5l-7 7"
+                  d="M2.5 3.5h4.5v4.5H2.5zM3.5 3.5V2h4.5v4.5H7"
+                  fill="none"
                   stroke="currentColor"
-                  strokeWidth="1.15"
+                  strokeWidth="1.05"
                 />
               </svg>
-            </button>
+            ) : (
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                <rect
+                  x="1.5"
+                  y="1.5"
+                  width="7"
+                  height="7"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.05"
+                />
+              </svg>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="win-btn win-btn--close"
+            title="Cerrar"
+            aria-label="Cerrar ventana"
+            onClick={() => withWindow((w) => w.close())}
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <path
+                d="M1.5 1.5l7 7M8.5 1.5l-7 7"
+                stroke="currentColor"
+                strokeWidth="1.15"
+              />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div className="login-collage" aria-hidden="true">
+        {COLLAGE_ALBUMS.map((album) => {
+          const style = {
+            left: album.left,
+            top: album.top,
+            width: album.width,
+            zIndex: album.zIndex,
+            "--rot": `${album.rot}deg`,
+          } as CSSProperties;
+
+          return (
+            <div key={album.id} className="album-sleeve" style={style}>
+              {album.hasVinyl && <div className="album-vinyl" />}
+              <div className="album-sleeve__cover">
+                <img
+                  src={album.cover}
+                  alt={album.title}
+                  className="album-sleeve__img"
+                  draggable={false}
+                />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <main className="login-content">
+        <section
+          className="login-glass-card"
+          aria-label="Iniciar sesión en Soniq"
+          onPointerMove={handleLiquidPointerMove}
+          onPointerLeave={handleLiquidPointerLeave}
+        >
+          <div className="login-brand-row">
+            <div className="login-brand-square" aria-hidden="true">
+              <img src={soniqMarkIcon} width={20} height={20} alt="" />
+            </div>
+            <span className="login-brand-name">Soniq</span>
           </div>
-        </div>
-      </header>
 
-      <main className="login-main scroller">
-        <div className="login-grid">
-          <section
-            className="login-card login-preview-card"
-            aria-label="Vista previa de tu entorno"
-            onPointerMove={handleLiquidPointerMove}
-            onPointerLeave={handleLiquidPointerLeave}
+          <div className="login-copy">
+            <h1 className="login-heading">Iniciar sesión</h1>
+            <p className="login-subheading">Accede a tu música</p>
+          </div>
+
+          <button
+            type="button"
+            className="google-login-btn"
+            disabled={loginPending}
+            onClick={onLoginGoogle}
           >
-            <div className="login-preview-top">
-              <div className="login-preview-head">
-                <span className="login-preview-label">Vista previa de tu entorno</span>
-                <span className="login-privacy-pill">
-                  <span className="material-symbol" style={{ fontSize: 13 }}>
-                    lock
-                  </span>
-                  <span>Solo en este equipo</span>
-                </span>
-              </div>
+            {loginPending ? (
+              <span className="material-symbol spin-icon" style={{ fontSize: 18 }}>
+                progress_activity
+              </span>
+            ) : (
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47a5.54 5.54 0 0 1-2.4 3.63v3.02h3.88c2.27-2.09 3.54-5.17 3.54-8.89Z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.02c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.28v3.12A12 12 0 0 0 12 24Z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.28 14.27A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.56.38-2.27V6.61H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.39l4-3.12Z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.61l4 3.12c.95-2.85 3.6-4.96 6.72-4.96Z"
+                />
+              </svg>
+            )}
+            <span>
+              {loginPending ? "Abriendo Google…" : "Iniciar sesión con Google"}
+            </span>
+          </button>
 
-              <div className="login-subcard login-user-card">
-                <div className="login-avatar-ring">{previewInitial}</div>
-                <div className="login-user-meta">
-                  <div className="login-user-name">{previewName}</div>
-                  <div className="login-user-sub">
-                    {mode === "ytm"
-                      ? "Sesión con YouTube Music"
-                      : "Perfil local en este equipo"}
-                  </div>
-                </div>
-              </div>
+          {authError && <div className="login-error-banner">{authError}</div>}
 
-              <div className="login-subcard login-mini-card" aria-hidden="true">
-                <div className="login-mini-row">
-                  <div
-                    className="login-mini-cover"
-                    style={{
-                      background: `linear-gradient(135deg, ${theme.accent} 0%, ${theme.secondary} 100%)`,
-                    }}
-                  />
-                  <div className="login-mini-meta">
-                    <span className="login-mini-eyebrow">VISTA PREVIA</span>
-                    <div className="login-mini-title">Nightcall (2026 Remaster)</div>
-                    <div className="login-mini-artist">Kavinsky · OutRun</div>
-                  </div>
-                  <div className="login-mini-play">
-                    <span className="material-symbol material-symbol--filled" style={{ fontSize: 18 }}>
-                      play_arrow
-                    </span>
-                  </div>
-                </div>
-
-                <div className="login-mini-progress">
-                  <div className="bar-track" style={{ cursor: "default" }}>
-                    <div className="bar-fill" style={{ width: "40%" }} />
-                  </div>
-                  <div className="login-mini-times">
-                    <span>1:42</span>
-                    <span>4:18</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="login-accent-block">
-              <div className="login-accent-head">
-                <span className="login-accent-title">Color de acento</span>
-                <span className="login-accent-name">
-                  {activePreset ? activePreset.name : theme.accent.toUpperCase()}
-                </span>
-              </div>
-              <div className="login-accent-row" role="radiogroup" aria-label="Elegir color de acento">
-                {previewPresets.map((preset) => {
-                  const isActive = theme.presetId === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={isActive}
-                      aria-label={preset.name}
-                      title={preset.name}
-                      className={`login-accent-dot ${isActive ? "login-accent-dot--active" : ""}`}
-                      style={{
-                        background: `linear-gradient(135deg, ${preset.accent}, ${preset.secondary})`,
-                      }}
-                      onClick={() => onSelectPreset(preset.id)}
-                    />
-                  );
-                })}
-              </div>
-            </div>
-          </section>
-
-          <section
-            className="login-card login-form-card"
-            aria-label="Acceso a Soniq"
-            onPointerMove={handleLiquidPointerMove}
-            onPointerLeave={handleLiquidPointerLeave}
-          >
-            <div className="login-form-body">
-              <div className="login-form-header">
-                <h1 className="login-title">
-                  Tu música de YouTube, en una app de escritorio real
-                </h1>
-                <p className="login-subtitle">
-                  Conecta tu cuenta para traer tus playlists, mixes y letras sincronizadas, o crea un perfil local para personalizar tu espacio.
-                </p>
-              </div>
-
-              <div className="login-tabs" role="tablist" aria-label="Modo de acceso">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === "ytm"}
-                  className={`login-tab ${mode === "ytm" ? "login-tab--active" : ""}`}
-                  onClick={() => setMode("ytm")}
-                >
-                  <img src={tabYtmIcon} width={14} height={14} alt="" />
-                  <span>Cuenta YouTube Music</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === "local"}
-                  className={`login-tab ${mode === "local" ? "login-tab--active" : ""}`}
-                  onClick={() => setMode("local")}
-                >
-                  <img src={tabLocalIcon} width={14} height={14} alt="" />
-                  <span>Perfil local rápido</span>
-                </button>
-              </div>
-
-              {mode === "ytm" ? (
-                <div className="login-tabpanel" role="tabpanel">
-                  <div className="login-info-box">
-                    <span className="material-symbol" style={{ fontSize: 20, color: "var(--accent)" }}>
-                      verified_user
-                    </span>
-                    <div>
-                      <div className="login-info-title">Acceso directo con Google</div>
-                      <p className="login-info-desc">
-                        Se abrirá una ventana segura en tu equipo para iniciar sesión y sincronizar tus playlists, Me gusta e historial sin servidores externos.
-                      </p>
-                    </div>
-                  </div>
-
-                  {authError && <div className="profile-menu__error">{authError}</div>}
-
-                  <label className="login-checkbox">
-                    <button
-                      type="button"
-                      role="checkbox"
-                      aria-checked={remember}
-                      className={`login-checkbox-box ${remember ? "login-checkbox-box--checked" : ""}`}
-                      onClick={() => setRemember((prev) => !prev)}
-                    >
-                      {remember && <img src={checkIcon} width={16} height={16} alt="" />}
-                    </button>
-                    <span>Recordar sesión y tema personalizado en este equipo</span>
-                  </label>
-                </div>
-              ) : (
-                <div className="login-tabpanel" role="tabpanel">
-                  <label className="login-field">
-                    <span className="login-field-label">Nombre de perfil local</span>
-                    <input
-                      type="text"
-                      className="login-input"
-                      placeholder="Tu nombre"
-                      value={localName}
-                      onChange={(e) => setLocalName(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          onEnterLocalProfile(localName.trim() || "Invitado", remember);
-                        }
-                      }}
-                    />
-                    <span className="login-field-hint">
-                      Visible en la barra superior y en tus playlists locales.
-                    </span>
-                  </label>
-
-                  <label className="login-checkbox">
-                    <button
-                      type="button"
-                      role="checkbox"
-                      aria-checked={remember}
-                      className={`login-checkbox-box ${remember ? "login-checkbox-box--checked" : ""}`}
-                      onClick={() => setRemember((prev) => !prev)}
-                    >
-                      {remember && <img src={checkIcon} width={16} height={16} alt="" />}
-                    </button>
-                    <span>Recordar sesión y tema personalizado en este equipo</span>
-                  </label>
-                </div>
-              )}
-            </div>
-
-            <div className="login-footer">
-              {mode === "ytm" ? (
-                <button
-                  type="button"
-                  className="primary-cta"
-                  disabled={loginPending}
-                  onClick={onLoginGoogle}
-                >
-                  {loginPending ? (
-                    <span className="material-symbol spin-icon" style={{ fontSize: 16 }}>
-                      progress_activity
-                    </span>
-                  ) : (
-                    <img src={loginIcon} width={15} height={15} alt="" />
-                  )}
-                  <span>{loginPending ? "Abriendo acceso…" : "Conectar y abrir reproductor"}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="primary-cta"
-                  onClick={() =>
-                    onEnterLocalProfile(localName.trim() || "Invitado", remember)
-                  }
-                >
-                  <img src={loginIcon} width={15} height={15} alt="" />
-                  <span>Abrir en modo local</span>
-                </button>
-              )}
-            </div>
-          </section>
-        </div>
+          <p className="login-terms">
+            Al continuar, aceptas los términos y condiciones
+          </p>
+        </section>
       </main>
     </div>
   );
