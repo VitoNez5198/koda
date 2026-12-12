@@ -47,6 +47,14 @@ export function getTrackShareUrl(track: Track): string {
   return `https://music.youtube.com/search?q=${query}`;
 }
 
+export function getPlaylistShareUrl(item: PlaylistItem): string | null {
+  if (!item.browseId) return null;
+  if (item.browseId.startsWith("VL")) {
+    return `https://music.youtube.com/playlist?list=${item.browseId.slice(2)}`;
+  }
+  return `https://music.youtube.com/browse/${item.browseId}`;
+}
+
 export function formatPlaylistSubtitle(item: PlaylistItem, count: number): string {
   if (item.pinnedLikes) {
     return `Playlist · ${count} ${count === 1 ? "canción" : "canciones"}`;

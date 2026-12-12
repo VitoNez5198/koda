@@ -9,6 +9,7 @@ import { LiquidGlassDefs } from "./components/LiquidGlassDefs";
 import { LoginView } from "./components/LoginView";
 import { NowPlayingPanel } from "./components/NowPlayingPanel";
 import { PlayerDock } from "./components/PlayerDock";
+import { LibrarySort, PlaylistContextMenu } from "./components/PlaylistContextMenu";
 import { SearchView } from "./components/SearchView";
 import { TopHeader, YtmAccount } from "./components/TopHeader";
 import { TrackContextMenu } from "./components/TrackContextMenu";
@@ -22,6 +23,7 @@ import {
   TODAY_MIXES,
   Track,
   formatPlaylistSubtitle,
+  getPlaylistShareUrl,
   getTrackShareUrl,
 } from "./data/mockLibrary";
 import {
@@ -71,6 +73,21 @@ interface ContextMenuState {
   inQueue: boolean;
 }
 
+interface PlaylistContextMenuState {
+  playlist: PlaylistItem | null;
+  x: number;
+  y: number;
+  sortOnly?: boolean;
+}
+
+const VALID_LIBRARY_SORTS: LibrarySort[] = [
+  "recent",
+  "az",
+  "za",
+  "creator",
+  "tracks",
+];
+
 type QueueMode = "collection" | "radio";
 
 interface StartPlaybackOptions {
@@ -119,6 +136,26 @@ export function App() {
   const [ytmTracksByBrowseId, setYtmTracksByBrowseId] = useState<Record<string, Track[]>>({});
   const [playlistLoading, setPlaylistLoading] = useState<boolean>(false);
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>("all");
+  const [librarySort, setLibrarySort] = useState<LibrarySort>(() => {
+    try {
+      const saved = localStorage.getItem("soniq.librarySort") as LibrarySort | null;
+      return saved && VALID_LIBRARY_SORTS.includes(saved) ? saved : "recent";
+    } catch {
+      return "recent";
+    }
+  });
+  const [pinnedLibraryIds, setPinnedLibraryIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("soniq.pinnedLibraryIds");
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === "string")
+        : [];
+    } catch {
+      return [];
+    }
+  });
   const [libraryCollapsed, setLibraryCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem("soniq.libraryCollapsed") === "1";
@@ -157,6 +194,8 @@ export function App() {
   const [lyricOffsets, setLyricOffsets] = useState<Record<string, number>>({});
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [playlistContextMenu, setPlaylistContextMenu] =
+    useState<PlaylistContextMenuState | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -238,6 +277,20 @@ export function App() {
       setToast(null);
       toastTimerRef.current = null;
     }, 2400);
+  }, []);
+
+  useEffect(() => {
+    const handleGlobalContextMenu = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, [contenteditable="true"]')) {
+        return;
+      }
+      event.preventDefault();
+    };
+    window.addEventListener("contextmenu", handleGlobalContextMenu);
+    return () => {
+      window.removeEventListener("contextmenu", handleGlobalContextMenu);
+    };
   }, []);
 
   useEffect(() => {
@@ -1411,6 +1464,7 @@ export function App() {
     playlist: PlaylistItem | null,
     inQueue = false,
   ) => {
+    setPlaylistContextMenu(null);
     if (event.type === "click") {
       const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
       setContextMenu({
@@ -1430,6 +1484,120 @@ export function App() {
       playlist,
       inQueue,
     });
+  };
+
+  const openPlaylistMenu = (
+    event: React.MouseEvent,
+    playlist: PlaylistItem | null,
+    sortOnly = false,
+  ) => {
+    setContextMenu(null);
+    if (event.type === "click") {
+      const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+      setPlaylistContextMenu({
+        playlist,
+        x: rect.left,
+        y: rect.bottom + 6,
+        sortOnly,
+      });
+      return;
+    }
+
+    setPlaylistContextMenu({
+      playlist,
+      x: event.clientX,
+      y: event.clientY,
+      sortOnly,
+    });
+  };
+
+  const handleChangeLibrarySort = (sort: LibrarySort) => {
+    setLibrarySort(sort);
+    try {
+      localStorage.setItem("soniq.librarySort", sort);
+    } catch {
+      // Sin almacenamiento local disponible
+    }
+  };
+
+  const handleTogglePinPlaylist = (item: PlaylistItem) => {
+    const exists = pinnedLibraryIds.includes(item.id);
+    const next = exists
+      ? pinnedLibraryIds.filter((id) => id !== item.id)
+      : [item.id, ...pinnedLibraryIds];
+    setPinnedLibraryIds(next);
+    try {
+      localStorage.setItem("soniq.pinnedLibraryIds", JSON.stringify(next));
+    } catch {
+      // Sin almacenamiento local disponible
+    }
+    showToast(exists ? "Desfijada" : "Fijada arriba");
+  };
+
+  const handleAddPlaylistToQueue = async (item: PlaylistItem) => {
+    let tracks: Track[] = [];
+    if (!item.browseId) {
+      const ids = item.pinnedLikes ? likedIds : item.trackIds;
+      const pool = [...homeTracks, ...queue];
+      tracks = ids
+        .map((id) => pool.find((t) => t.id === id))
+        .filter((t): t is Track => Boolean(t));
+    } else if (ytmTracksByBrowseId[item.browseId]) {
+      tracks = ytmTracksByBrowseId[item.browseId];
+    } else {
+      try {
+        const detail = await getYtmPlaylistTracks(item.browseId);
+        tracks = detail.tracks.map(dtoToTrack);
+        setYtmTracksByBrowseId((prev) => ({
+          ...prev,
+          [item.browseId!]: tracks,
+        }));
+      } catch (err) {
+        showToast(
+          typeof err === "string"
+            ? err
+            : "No se pudieron cargar las pistas de la lista",
+        );
+        return;
+      }
+    }
+
+    if (tracks.length === 0) {
+      showToast("Esta lista no tiene pistas para añadir");
+      return;
+    }
+
+    if (queueRef.current.length === 0) {
+      setQueue(tracks);
+      setQueueIndex(0);
+    } else {
+      setQueue((prev) => [...prev, ...tracks]);
+    }
+    showToast(`Se añadieron ${tracks.length} pistas a la cola`);
+  };
+
+  const handleSharePlaylist = (item: PlaylistItem) => {
+    const url = getPlaylistShareUrl(item);
+    if (!url) return;
+    void navigator.clipboard?.writeText(url).catch(() => {});
+    showToast("Enlace copiado al portapapeles");
+  };
+
+  const handleDeleteLocalPlaylist = (item: PlaylistItem) => {
+    setPlaylists((prev) => prev.filter((p) => p.id !== item.id));
+    setPinnedLibraryIds((prev) => {
+      const next = prev.filter((id) => id !== item.id);
+      try {
+        localStorage.setItem("soniq.pinnedLibraryIds", JSON.stringify(next));
+      } catch {
+        // Sin almacenamiento local disponible
+      }
+      return next;
+    });
+    if (activePlaylistId === item.id) {
+      setActivePlaylistId(null);
+    }
+    showToast("Playlist eliminada");
   };
 
   const selectedPlaylist = useMemo(() => {
@@ -1631,7 +1799,10 @@ export function App() {
           items={playlists}
           filter={libraryFilter}
           onFilterChange={setLibraryFilter}
+          sortBy={librarySort}
+          pinnedIds={pinnedLibraryIds}
           selectedId={activePlaylistId}
+          activeMenuPlaylistId={playlistContextMenu?.playlist?.id ?? null}
           playingPlaylistName={currentTrack.playlistName}
           likedCount={likedIds.length}
           connected={account.connected}
@@ -1644,6 +1815,7 @@ export function App() {
             void openPlaylistOrBrowseItem(item, false);
           }}
           onCreatePlaylist={handleCreatePlaylist}
+          onOpenPlaylistMenu={openPlaylistMenu}
         />
 
         {expandedPlayerOpen ? (
@@ -1859,6 +2031,33 @@ export function App() {
           onRemoveFromCurrentPlaylist={handleToggleTrackInPlaylist}
           onRemoveFromQueue={handleRemoveFromQueue}
           onShareTrack={handleShareTrack}
+        />
+      )}
+
+      {playlistContextMenu && (
+        <PlaylistContextMenu
+          playlist={playlistContextMenu.playlist}
+          sortOnly={playlistContextMenu.sortOnly}
+          position={{ x: playlistContextMenu.x, y: playlistContextMenu.y }}
+          isPinned={
+            playlistContextMenu.playlist
+              ? pinnedLibraryIds.includes(playlistContextMenu.playlist.id)
+              : false
+          }
+          sortBy={librarySort}
+          connected={account.connected}
+          onClose={() => setPlaylistContextMenu(null)}
+          onPlayPlaylist={(item) => {
+            setExpandedPlayerOpen(false);
+            void openPlaylistOrBrowseItem(item, true);
+          }}
+          onAddPlaylistToQueue={(item) => void handleAddPlaylistToQueue(item)}
+          onTogglePin={handleTogglePinPlaylist}
+          onChangeSort={handleChangeLibrarySort}
+          onSharePlaylist={handleSharePlaylist}
+          onDeleteLocalPlaylist={handleDeleteLocalPlaylist}
+          onCreatePlaylist={handleCreatePlaylist}
+          onSyncLibrary={() => void syncAccountData(true)}
         />
       )}
         </>
