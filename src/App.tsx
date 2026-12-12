@@ -5,6 +5,7 @@ import { FullscreenLyrics } from "./components/FullscreenLyrics";
 import { HomeView } from "./components/HomeView";
 import { LibraryFilter, LibrarySidebar } from "./components/LibrarySidebar";
 import { LiquidGlassDefs } from "./components/LiquidGlassDefs";
+import { LoginView } from "./components/LoginView";
 import { NowPlayingPanel } from "./components/NowPlayingPanel";
 import { PlayerDock } from "./components/PlayerDock";
 import { SearchView } from "./components/SearchView";
@@ -50,6 +51,8 @@ const GUEST_ACCOUNT: YtmAccount = {
   avatarUrl: null,
 };
 
+const LOCAL_PROFILE_KEY = "soniq.localProfileName";
+
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -71,6 +74,16 @@ interface ContextMenuState {
 export function App() {
   const [theme, setTheme] = useState<ThemeSettings>(() => loadTheme());
   const [account, setAccount] = useState<YtmAccount>(GUEST_ACCOUNT);
+  const [authChecked, setAuthChecked] = useState<boolean>(() => !isTauriRuntime());
+  const [localSessionActive, setLocalSessionActive] = useState<boolean>(false);
+  const [localProfileName, setLocalProfileName] = useState<string>(() => {
+    try {
+      return localStorage.getItem(LOCAL_PROFILE_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [loginPending, setLoginPending] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [playlists, setPlaylists] = useState<PlaylistItem[]>(INITIAL_PLAYLISTS);
@@ -310,43 +323,87 @@ export function App() {
     [showToast],
   );
 
+  const stopAllAudio = useCallback(() => {
+    playRequestIdRef.current += 1;
+    if (hoverPrefetchTimerRef.current) {
+      window.clearTimeout(hoverPrefetchTimerRef.current);
+      hoverPrefetchTimerRef.current = null;
+    }
+    loadedVideoIdRef.current = null;
+    standbyVideoIdRef.current = null;
+    streamCacheRef.current.clear();
+    retriedWithYtDlpRef.current.clear();
+    inFlightPrefetchRef.current.clear();
+
+    for (const audio of [audioARef.current, audioBRef.current]) {
+      if (audio) {
+        audio.pause();
+        audio.removeAttribute("src");
+        audio.load();
+      }
+    }
+
+    setIsPlaying(false);
+    setAudioLoading(false);
+    setCurrentTimeSec(0);
+    setAudioDurationSec(0);
+    setLyricsFullscreenOpen(false);
+    setContextMenu(null);
+    setSearchQuery("");
+    setSearchResults(null);
+    setActivePlaylistId(null);
+    setActiveBrowseItem(null);
+  }, []);
+
   useEffect(() => {
     let unlisten: (() => void) | undefined;
 
-    invoke<YtmAccount>("get_ytm_account")
-      .then((acc) => {
-        setAccount(acc);
-        if (acc.connected) {
-          void syncAccountData(false);
+    if (isTauriRuntime()) {
+      invoke<YtmAccount>("get_ytm_account")
+        .then((acc) => {
+          setAccount(acc);
+          if (acc.connected) {
+            setLocalSessionActive(false);
+            void syncAccountData(false);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          setAuthChecked(true);
+        });
+
+      listen<YtmAccount>("ytm-auth-changed", (event) => {
+        const next = event.payload;
+        setAccount(next);
+        setAuthError(null);
+        setLoginPending(false);
+        setAuthChecked(true);
+        if (next.connected) {
+          setLocalSessionActive(false);
+          void syncAccountData(true);
+        } else {
+          stopAllAudio();
+          setLocalSessionActive(false);
+          setPlaylists(INITIAL_PLAYLISTS);
+          setHomeTracks(INITIAL_TRACKS);
+          setQuickAccess(QUICK_ACCESS);
+          setMixes(TODAY_MIXES);
+          setQueue([]);
+          setCurrentTrack(INITIAL_TRACKS[0]);
+          setLyricsLines([]);
+          setYtmTracksByBrowseId({});
         }
       })
-      .catch(() => {});
-
-    listen<YtmAccount>("ytm-auth-changed", (event) => {
-      const next = event.payload;
-      setAccount(next);
-      setAuthError(null);
-      if (next.connected) {
-        void syncAccountData(true);
-      } else {
-        setPlaylists(INITIAL_PLAYLISTS);
-        setHomeTracks(INITIAL_TRACKS);
-        setQuickAccess(QUICK_ACCESS);
-        setMixes(TODAY_MIXES);
-        setYtmTracksByBrowseId({});
-        setActivePlaylistId(null);
-        setActiveBrowseItem(null);
-      }
-    })
-      .then((fn) => {
-        unlisten = fn;
-      })
-      .catch(() => {});
+        .then((fn) => {
+          unlisten = fn;
+        })
+        .catch(() => {});
+    }
 
     return () => {
       if (unlisten) unlisten();
     };
-  }, [syncAccountData]);
+  }, [stopAllAudio, syncAccountData]);
 
   useEffect(() => {
     const trimmed = searchQuery.trim();
@@ -712,8 +769,13 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [currentTrack.durationSec, currentTrack.videoId, handleNext, isPlaying, repeat]);
 
+  const showLoginScreen = authChecked && !account.connected && !localSessionActive;
+  const showPlayer = authChecked && !showLoginScreen;
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!showPlayer) return;
+
       const target = e.target as HTMLElement | null;
       const isInput =
         target?.tagName === "INPUT" || target?.tagName === "TEXTAREA";
@@ -732,7 +794,7 @@ export function App() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleTogglePlay]);
+  }, [handleTogglePlay, showPlayer]);
 
   const handleLoginGoogle = async (forceChooseAccount: boolean) => {
     setAuthError(null);
@@ -743,6 +805,7 @@ export function App() {
       showToast(msg);
       return;
     }
+    setLoginPending(true);
     try {
       await invoke("open_ytm_login", { forceChooseAccount });
       showToast("Completa el inicio de sesión en la ventana de Google");
@@ -753,11 +816,54 @@ export function App() {
       );
       setAuthError(msg);
       showToast(msg);
+    } finally {
+      setLoginPending(false);
     }
+  };
+
+  const handleEnterLocalProfile = (profileName: string, remember: boolean) => {
+    const cleanName = profileName.trim() || "Invitado";
+    setLocalProfileName(cleanName);
+    try {
+      if (remember) {
+        localStorage.setItem(LOCAL_PROFILE_KEY, cleanName);
+      } else {
+        localStorage.removeItem(LOCAL_PROFILE_KEY);
+      }
+    } catch {
+      // Ignorar si localStorage no está disponible
+    }
+    setAuthError(null);
+    setPlaylists(INITIAL_PLAYLISTS);
+    setHomeTracks(INITIAL_TRACKS);
+    setQuickAccess(QUICK_ACCESS);
+    setMixes(TODAY_MIXES);
+    setQueue(INITIAL_TRACKS);
+    setCurrentTrack(INITIAL_TRACKS[0]);
+    setLyricsLines(INITIAL_TRACKS[0].lyrics);
+    setLyricsSynced(true);
+    setLyricsSource("Letras de ejemplo");
+    setLocalSessionActive(true);
   };
 
   const handleLogout = async () => {
     setAuthError(null);
+    stopAllAudio();
+    setLocalSessionActive(false);
+    setPlaylists(INITIAL_PLAYLISTS);
+    setHomeTracks(INITIAL_TRACKS);
+    setQuickAccess(QUICK_ACCESS);
+    setMixes(TODAY_MIXES);
+    setQueue([]);
+    setCurrentTrack(INITIAL_TRACKS[0]);
+    setLyricsLines([]);
+    setYtmTracksByBrowseId({});
+
+    if (!isTauriRuntime() || !account.connected) {
+      setAccount(GUEST_ACCOUNT);
+      return;
+    }
+
     try {
       const guest = await invoke<YtmAccount>("logout_ytm");
       setAccount(guest);
@@ -1146,6 +1252,13 @@ export function App() {
     />
   );
 
+  const headerAccount: YtmAccount = account.connected
+    ? account
+    : {
+        ...GUEST_ACCOUNT,
+        name: localProfileName || "Invitado",
+      };
+
   return (
     <div className="app-shell">
       <LiquidGlassDefs enabled={theme.liquidGlass} />
@@ -1156,7 +1269,7 @@ export function App() {
         <div
           className="backdrop-artwork"
           style={
-            theme.dynamicBackdrop
+            theme.dynamicBackdrop && showPlayer
               ? currentTrack.thumbnailUrl
                 ? {
                     backgroundImage: `url("${currentTrack.thumbnailUrl}")`,
@@ -1170,41 +1283,53 @@ export function App() {
         <div className="backdrop-gradient" />
       </div>
 
-      <TopHeader
-        searchQuery={searchQuery}
-        onSearchChange={(val) => {
-          setSearchQuery(val);
-          if (val.trim()) {
-            setActivePlaylistId(null);
-            setActiveBrowseItem(null);
-          }
-        }}
-        searchInputRef={searchInputRef}
-        onGoHome={() => {
-          setSearchQuery("");
-          setActivePlaylistId(null);
-          setActiveBrowseItem(null);
-        }}
-        canGoBack={canGoBack}
-        canGoForward={false}
-        onBack={() => {
-          if (isSearching) {
-            setSearchQuery("");
-          } else {
-            setActivePlaylistId(null);
-            setActiveBrowseItem(null);
-          }
-        }}
-        onForward={() => {}}
-        theme={theme}
-        onSelectPreset={handleSelectPreset}
-        onCustomAccent={handleCustomAccent}
-        onToggleLiquidGlass={handleToggleLiquidGlass}
-        account={account}
-        authError={authError}
-        onLoginGoogle={handleLoginGoogle}
-        onLogout={handleLogout}
-      />
+      {!authChecked ? null : showLoginScreen ? (
+        <LoginView
+          theme={theme}
+          initialLocalName={localProfileName}
+          authError={authError}
+          loginPending={loginPending}
+          onSelectPreset={handleSelectPreset}
+          onLoginGoogle={() => void handleLoginGoogle(true)}
+          onEnterLocalProfile={handleEnterLocalProfile}
+        />
+      ) : (
+        <>
+          <TopHeader
+            searchQuery={searchQuery}
+            onSearchChange={(val) => {
+              setSearchQuery(val);
+              if (val.trim()) {
+                setActivePlaylistId(null);
+                setActiveBrowseItem(null);
+              }
+            }}
+            searchInputRef={searchInputRef}
+            onGoHome={() => {
+              setSearchQuery("");
+              setActivePlaylistId(null);
+              setActiveBrowseItem(null);
+            }}
+            canGoBack={canGoBack}
+            canGoForward={false}
+            onBack={() => {
+              if (isSearching) {
+                setSearchQuery("");
+              } else {
+                setActivePlaylistId(null);
+                setActiveBrowseItem(null);
+              }
+            }}
+            onForward={() => {}}
+            theme={theme}
+            onSelectPreset={handleSelectPreset}
+            onCustomAccent={handleCustomAccent}
+            onToggleLiquidGlass={handleToggleLiquidGlass}
+            account={headerAccount}
+            authError={authError}
+            onLoginGoogle={handleLoginGoogle}
+            onLogout={handleLogout}
+          />
 
       <div
         className={`workspace-grid ${
@@ -1359,6 +1484,8 @@ export function App() {
           onRemoveFromQueue={handleRemoveFromQueue}
           onShareTrack={handleShareTrack}
         />
+      )}
+        </>
       )}
 
       {toast && (

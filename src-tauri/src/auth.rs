@@ -375,6 +375,10 @@ pub async fn open_ytm_login(
 
 #[tauri::command]
 pub async fn logout_ytm(app: AppHandle) -> Result<YtmAccount, String> {
+    if let Some(login_win) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
+        let _ = login_win.close();
+    }
+
     if let Ok(s_path) = session_file(&app) {
         if s_path.exists() {
             let _ = fs::remove_file(s_path);
@@ -387,7 +391,12 @@ pub async fn logout_ytm(app: AppHandle) -> Result<YtmAccount, String> {
     }
 
     if let Some(main_win) = app.get_webview_window("main") {
-        for origin in [YTM_ORIGIN, "https://www.youtube.com", "https://accounts.google.com"] {
+        for origin in [
+            YTM_ORIGIN,
+            "https://www.youtube.com",
+            "https://accounts.google.com",
+            "https://google.com",
+        ] {
             if let Ok(url) = Url::parse(origin) {
                 if let Ok(cookies) = main_win.cookies_for_url(url) {
                     for cookie in cookies {

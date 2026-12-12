@@ -447,27 +447,6 @@ export function TopHeader({
                     </span>
                     <span>Iniciar sesión con Google</span>
                   </button>
-                  <p className="profile-menu__hint">
-                    Abre el acceso nativo de YouTube Music en tu equipo.
-                  </p>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="menu-item"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      onLoginGoogle(true);
-                    }}
-                  >
-                    <span className="material-symbol" style={{ fontSize: 18 }}>
-                      switch_account
-                    </span>
-                    <span>Cambiar cuenta de Google</span>
-                  </button>
-
                   <button
                     type="button"
                     role="menuitem"
@@ -483,6 +462,21 @@ export function TopHeader({
                     <span>Cerrar sesión</span>
                   </button>
                 </>
+              ) : (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu-item menu-item--danger"
+                  onClick={() => {
+                    setProfileOpen(false);
+                    onLogout();
+                  }}
+                >
+                  <span className="material-symbol" style={{ fontSize: 18 }}>
+                    logout
+                  </span>
+                  <span>Cerrar sesión</span>
+                </button>
               )}
             </div>
           </div>
