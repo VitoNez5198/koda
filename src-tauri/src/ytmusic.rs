@@ -1338,6 +1338,242 @@ pub async fn resolve_audio_stream(
     })
 }
 
+fn extract_music_video_type(item: &Value) -> Option<&str> {
+    item.get("navigationEndpoint")
+        .and_then(|v| v.get("watchEndpoint"))
+        .and_then(|v| v.get("watchEndpointMusicSupportedConfigs"))
+        .and_then(|v| v.get("watchEndpointMusicConfig"))
+        .and_then(|v| v.get("musicVideoType"))
+        .and_then(|v| v.as_str())
+}
+
+fn fold_spanish_char(ch: char) -> char {
+    match ch {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'Á' | 'À' | 'Â' | 'Ä' | 'Ã' => 'a',
+        'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' | 'Í' | 'Ì' | 'Î' | 'Ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'Ó' | 'Ò' | 'Ô' | 'Ö' | 'Õ' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ù' | 'Û' | 'Ü' => 'u',
+        'ñ' | 'Ñ' => 'n',
+        _ => ch.to_ascii_lowercase(),
+    }
+}
+
+fn is_metadata_suffix(suffix: &str) -> bool {
+    let lower: String = suffix.chars().map(fold_spanish_char).collect();
+    const KEYWORDS: [&str; 12] = [
+        "video",
+        "audio",
+        "lyric",
+        "letra",
+        "oficial",
+        "official",
+        "visualizer",
+        "live",
+        "en vivo",
+        "clip",
+        "hd",
+        "4k",
+    ];
+    KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
+fn normalize_title_key(title: &str) -> String {
+    let mut base = clean_track_title(title);
+    for sep in [" - ", " | "] {
+        if let Some((head, tail)) = base.rsplit_once(sep) {
+            if !head.trim().is_empty() && is_metadata_suffix(tail) {
+                base = head.trim().to_string();
+            }
+        }
+    }
+
+    let mut out = String::with_capacity(base.len());
+    let mut prev_space = true;
+    for ch in base.chars() {
+        let folded = fold_spanish_char(ch);
+        if folded.is_ascii_alphanumeric() {
+            out.push(folded);
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn parse_radio_panel_entries(entries: &[Value], seed_video_id: &str) -> Vec<YtmTrack> {
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    seen_ids.insert(seed_video_id.to_string());
+    let mut seen_titles: HashSet<String> = HashSet::new();
+    let mut verified_tracks: Vec<YtmTrack> = Vec::new();
+    let mut fallback_tracks: Vec<(String, YtmTrack)> = Vec::new();
+
+    for entry in entries {
+        let chosen = if let Some(wrapper) = entry.get("playlistPanelVideoWrapperRenderer") {
+            let mut group: Vec<&Value> = Vec::new();
+            if let Some(primary) = wrapper
+                .get("primaryRenderer")
+                .and_then(|v| v.get("playlistPanelVideoRenderer"))
+            {
+                group.push(primary);
+            }
+            if let Some(counterparts) = wrapper.get("counterpart").and_then(|v| v.as_array()) {
+                for cp in counterparts {
+                    if let Some(r) = cp
+                        .get("counterpartRenderer")
+                        .and_then(|v| v.get("playlistPanelVideoRenderer"))
+                    {
+                        group.push(r);
+                    }
+                }
+            }
+            if group.is_empty() {
+                continue;
+            }
+
+            let group_ids: Vec<&str> = group
+                .iter()
+                .filter_map(|r| r.get("videoId").and_then(|v| v.as_str()))
+                .filter(|id| !id.is_empty())
+                .collect();
+
+            if group_ids.is_empty() {
+                continue;
+            }
+
+            let overlaps_seen = group_ids
+                .iter()
+                .any(|id| *id == seed_video_id || seen_ids.contains(*id));
+            for id in &group_ids {
+                seen_ids.insert((*id).to_string());
+            }
+
+            if overlaps_seen {
+                for r in &group {
+                    if let Some(t) = r.get("title").and_then(extract_runs_text) {
+                        let key = normalize_title_key(&t);
+                        if !key.is_empty() {
+                            seen_titles.insert(key);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            group
+                .iter()
+                .copied()
+                .find(|r| extract_music_video_type(r) == Some("MUSIC_VIDEO_TYPE_ATV"))
+                .or_else(|| {
+                    group
+                        .iter()
+                        .copied()
+                        .find(|r| extract_music_video_type(r) == Some("MUSIC_VIDEO_TYPE_OMV"))
+                })
+                .unwrap_or(group[0])
+        } else if let Some(renderer) = entry.get("playlistPanelVideoRenderer") {
+            let Some(vid) = renderer.get("videoId").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if vid.is_empty() {
+                continue;
+            }
+            if vid == seed_video_id || !seen_ids.insert(vid.to_string()) {
+                if let Some(t) = renderer.get("title").and_then(extract_runs_text) {
+                    let key = normalize_title_key(&t);
+                    if !key.is_empty() {
+                        seen_titles.insert(key);
+                    }
+                }
+                continue;
+            }
+            renderer
+        } else {
+            continue;
+        };
+
+        let Some(vid) = chosen.get("videoId").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if vid.is_empty() {
+            continue;
+        }
+        let Some(title) = chosen.get("title").and_then(extract_runs_text) else {
+            continue;
+        };
+
+        let title_key = normalize_title_key(&title);
+        if !title_key.is_empty() && seen_titles.contains(&title_key) {
+            continue;
+        }
+
+        let artist = chosen
+            .get("shortBylineText")
+            .and_then(extract_runs_text)
+            .or_else(|| {
+                chosen
+                    .get("longBylineText")
+                    .and_then(extract_runs_text)
+                    .and_then(|s| s.split(['•', '·']).next().map(|a| a.trim().to_string()))
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "YouTube Music".to_string());
+
+        let duration_sec = chosen
+            .get("lengthText")
+            .and_then(extract_runs_text)
+            .map(|s| parse_duration_str(&s))
+            .unwrap_or(0);
+
+        let thumbnail_url = chosen.get("thumbnail").and_then(extract_best_thumbnail);
+
+        let track = YtmTrack {
+            id: vid.to_string(),
+            video_id: vid.to_string(),
+            title,
+            artist,
+            album: String::new(),
+            duration_sec,
+            thumbnail_url,
+            playlist_name: "Mix automático".to_string(),
+        };
+
+        let is_verified = matches!(
+            extract_music_video_type(chosen),
+            Some("MUSIC_VIDEO_TYPE_ATV") | Some("MUSIC_VIDEO_TYPE_OMV")
+        );
+
+        if is_verified {
+            if !title_key.is_empty() {
+                seen_titles.insert(title_key);
+            }
+            verified_tracks.push(track);
+        } else {
+            fallback_tracks.push((title_key, track));
+        }
+    }
+
+    if verified_tracks.len() < 8 {
+        for (title_key, track) in fallback_tracks {
+            if verified_tracks.len() >= 25 {
+                break;
+            }
+            if !title_key.is_empty() {
+                if seen_titles.contains(&title_key) {
+                    continue;
+                }
+                seen_titles.insert(title_key);
+            }
+            verified_tracks.push(track);
+        }
+    }
+
+    verified_tracks.truncate(25);
+    verified_tracks
+}
+
 #[tauri::command]
 pub async fn get_ytm_radio_mix(
     app: AppHandle,
@@ -1359,60 +1595,28 @@ pub async fn get_ytm_radio_mix(
     });
 
     let json_val = innertube_post(&app, "next", payload).await?;
-    let mut panel_items = Vec::new();
-    collect_keyed_objects(&json_val, "playlistPanelVideoRenderer", &mut panel_items);
 
-    let mut tracks: Vec<YtmTrack> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    seen.insert(video_id);
+    let mut panels = Vec::new();
+    collect_keyed_objects(&json_val, "playlistPanelRenderer", &mut panels);
 
-    for item in panel_items {
-        let Some(vid) = item.get("videoId").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        if vid.is_empty() || !seen.insert(vid.to_string()) {
-            continue;
-        }
-        let Some(title) = item.get("title").and_then(extract_runs_text) else {
-            continue;
-        };
+    let panel_entries: Vec<Value> = panels
+        .iter()
+        .filter_map(|p| p.get("contents").and_then(|c| c.as_array()))
+        .flat_map(|arr| arr.iter().cloned())
+        .collect();
 
-        let artist = item
-            .get("shortBylineText")
-            .and_then(extract_runs_text)
-            .or_else(|| {
-                item.get("longBylineText")
-                    .and_then(extract_runs_text)
-                    .and_then(|s| s.split(['•', '·']).next().map(|a| a.trim().to_string()))
-            })
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "YouTube Music".to_string());
+    let entries = if !panel_entries.is_empty() {
+        panel_entries
+    } else {
+        let mut flat_items = Vec::new();
+        collect_keyed_objects(&json_val, "playlistPanelVideoRenderer", &mut flat_items);
+        flat_items
+            .into_iter()
+            .map(|item| json!({ "playlistPanelVideoRenderer": item }))
+            .collect()
+    };
 
-        let duration_sec = item
-            .get("lengthText")
-            .and_then(extract_runs_text)
-            .map(|s| parse_duration_str(&s))
-            .unwrap_or(0);
-
-        let thumbnail_url = item.get("thumbnail").and_then(extract_best_thumbnail);
-
-        tracks.push(YtmTrack {
-            id: vid.to_string(),
-            video_id: vid.to_string(),
-            title,
-            artist,
-            album: String::new(),
-            duration_sec,
-            thumbnail_url,
-            playlist_name: "Mix automático".to_string(),
-        });
-
-        if tracks.len() >= 25 {
-            break;
-        }
-    }
-
-    Ok(tracks)
+    Ok(parse_radio_panel_entries(&entries, &video_id))
 }
 
 fn clean_track_title(title: &str) -> String {
@@ -1689,4 +1893,135 @@ pub async fn get_lyrics(
     }
 
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_panel_renderer(
+        video_id: &str,
+        title: &str,
+        artist: &str,
+        video_type: &str,
+    ) -> Value {
+        json!({
+            "videoId": video_id,
+            "title": { "runs": [{ "text": title }] },
+            "shortBylineText": { "runs": [{ "text": artist }] },
+            "lengthText": { "runs": [{ "text": "3:45" }] },
+            "navigationEndpoint": {
+                "watchEndpoint": {
+                    "videoId": video_id,
+                    "watchEndpointMusicSupportedConfigs": {
+                        "watchEndpointMusicConfig": {
+                            "musicVideoType": video_type
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn wrapper_skips_seed_counterpart_and_prefers_atv() {
+        let entries = vec![
+            json!({
+                "playlistPanelVideoWrapperRenderer": {
+                    "primaryRenderer": {
+                        "playlistPanelVideoRenderer": make_panel_renderer(
+                            "seedATV1",
+                            "Ojitos Lindos",
+                            "Bad Bunny y Bomba Estéreo",
+                            "MUSIC_VIDEO_TYPE_ATV"
+                        )
+                    },
+                    "counterpart": [{
+                        "counterpartRenderer": {
+                            "playlistPanelVideoRenderer": make_panel_renderer(
+                                "seedOMV1",
+                                "Ojitos Lindos (Video Oficial)",
+                                "Bad Bunny",
+                                "MUSIC_VIDEO_TYPE_OMV"
+                            )
+                        }
+                    }]
+                }
+            }),
+            json!({
+                "playlistPanelVideoWrapperRenderer": {
+                    "primaryRenderer": {
+                        "playlistPanelVideoRenderer": make_panel_renderer(
+                            "nextOMV1",
+                            "MOJABI GHOST (Video)",
+                            "Tainy y Bad Bunny",
+                            "MUSIC_VIDEO_TYPE_OMV"
+                        )
+                    },
+                    "counterpart": [{
+                        "counterpartRenderer": {
+                            "playlistPanelVideoRenderer": make_panel_renderer(
+                                "nextATV1",
+                                "MOJABI GHOST",
+                                "Tainy y Bad Bunny",
+                                "MUSIC_VIDEO_TYPE_ATV"
+                            )
+                        }
+                    }]
+                }
+            }),
+        ];
+
+        let tracks = parse_radio_panel_entries(&entries, "seedATV1");
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].video_id, "nextATV1");
+        assert_eq!(tracks[0].title, "MOJABI GHOST");
+    }
+
+    #[test]
+    fn deduplicates_normalized_titles_and_deprioritizes_ugc() {
+        let mut entries = vec![
+            json!({
+                "playlistPanelVideoRenderer": make_panel_renderer(
+                    "ugc1",
+                    "Cover Random - Audio Oficial",
+                    "Fan",
+                    "MUSIC_VIDEO_TYPE_UGC"
+                )
+            }),
+            json!({
+                "playlistPanelVideoRenderer": make_panel_renderer(
+                    "atv1",
+                    "Ojitos Lindos",
+                    "Bad Bunny",
+                    "MUSIC_VIDEO_TYPE_ATV"
+                )
+            }),
+            json!({
+                "playlistPanelVideoRenderer": make_panel_renderer(
+                    "omv1",
+                    "Ojitos Lindos (Official Video)",
+                    "Bad Bunny",
+                    "MUSIC_VIDEO_TYPE_OMV"
+                )
+            }),
+        ];
+
+        for i in 0..8 {
+            entries.push(json!({
+                "playlistPanelVideoRenderer": make_panel_renderer(
+                    &format!("ver{i}"),
+                    &format!("Pista Verificada {i}"),
+                    "Artista",
+                    "MUSIC_VIDEO_TYPE_ATV"
+                )
+            }));
+        }
+
+        let tracks = parse_radio_panel_entries(&entries, "seed0");
+        assert_eq!(tracks.len(), 9);
+        assert_eq!(tracks[0].video_id, "atv1");
+        assert!(!tracks.iter().any(|t| t.video_id == "omv1"));
+        assert!(!tracks.iter().any(|t| t.video_id == "ugc1"));
+    }
 }

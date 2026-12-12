@@ -70,17 +70,42 @@ export function SearchView({
       return;
     }
     if (top?.videoId) {
+      const parts = top.subtitle
+        .split(/[•·]/)
+        .map((p) => p.trim())
+        .filter(Boolean);
+      let durationSec = 0;
+      const artistParts: string[] = [];
+      for (const part of parts) {
+        const durMatch = part.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+        if (durMatch) {
+          const a = Number(durMatch[1]);
+          const b = Number(durMatch[2]);
+          const c = durMatch[3] ? Number(durMatch[3]) : null;
+          durationSec = c !== null ? a * 3600 + b * 60 + c : a * 60 + b;
+          continue;
+        }
+        const lower = part.toLowerCase();
+        if (
+          /^(canción|song|video|episodio|álbum|album|sencillo|single|ep)$/i.test(lower) ||
+          /(vistas|views|reproducciones|plays)/i.test(lower)
+        ) {
+          continue;
+        }
+        artistParts.push(part);
+      }
+
       const topTrack: Track = {
         id: top.videoId,
         videoId: top.videoId,
         title: top.title,
-        artist: top.subtitle,
+        artist: artistParts.length > 0 ? artistParts.join(" · ") : top.subtitle,
         album: "",
-        durationSec: 0,
+        durationSec,
         coverGradient: "linear-gradient(135deg, #2b1e4a 0%, #ff4c84 100%)",
         thumbnailUrl: top.thumbnailUrl ?? undefined,
         playlistName: "Búsqueda",
-        lyrics: [{ timeSec: 0, text: `${top.title} — ${top.subtitle}` }],
+        lyrics: [{ timeSec: 0, text: `${top.title} — ${artistParts.length > 0 ? artistParts.join(" · ") : top.subtitle}` }],
       };
       onPlayTrack(topTrack, [topTrack], 0);
       return;

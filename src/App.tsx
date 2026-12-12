@@ -80,6 +80,18 @@ interface StartPlaybackOptions {
   mode?: QueueMode;
 }
 
+function normalizeTitleKey(title: string): string {
+  return title
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\s+[-|]\s+(video|audio|lyric|letra|oficial|official|visualizer|live|en vivo|clip|hd|4k).*$/i, "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
 function resolveQueueIndex(list: Track[], storedIdx: number, trackId: string): number {
   if (list.length === 0) return -1;
   if (storedIdx >= 0 && storedIdx < list.length && list[storedIdx]?.id === trackId) {
@@ -675,14 +687,20 @@ export function App() {
     async (
       seedTrack: Track,
       excludeIds: Set<string>,
+      excludeTitles: Set<string>,
       expectedVersion: number,
     ): Promise<Track | null> => {
+      const isExcluded = (t: Track) => {
+        if (excludeIds.has(t.id) || (t.videoId && excludeIds.has(t.videoId))) {
+          return true;
+        }
+        const key = normalizeTitleKey(t.title);
+        return Boolean(key) && excludeTitles.has(key);
+      };
+
       while (radioPoolRef.current.length > 0) {
         const candidate = radioPoolRef.current.shift()!;
-        if (
-          !excludeIds.has(candidate.id) &&
-          !(candidate.videoId && excludeIds.has(candidate.videoId))
-        ) {
+        if (!isExcluded(candidate)) {
           return candidate;
         }
       }
@@ -694,13 +712,7 @@ export function App() {
         const dtos = await getYtmRadioMix(seedTrack.videoId);
         if (contextVersionRef.current !== expectedVersion) return null;
 
-        const candidates = dtos
-          .map(dtoToTrack)
-          .filter(
-            (t) =>
-              !excludeIds.has(t.id) &&
-              !(t.videoId && excludeIds.has(t.videoId)),
-          );
+        const candidates = dtos.map(dtoToTrack).filter((t) => !isExcluded(t));
         if (candidates.length === 0) return null;
 
         radioPoolRef.current = candidates.slice(1);
@@ -835,28 +847,38 @@ export function App() {
 
     const versionAtStart = contextVersionRef.current;
     const excludeIds = new Set<string>();
+    const excludeTitles = new Set<string>();
+    const currentKey = normalizeTitleKey(currentTrack.title);
+    if (currentKey) excludeTitles.add(currentKey);
     for (const item of queue) {
       excludeIds.add(item.id);
       if (item.videoId) excludeIds.add(item.videoId);
+      const key = normalizeTitleKey(item.title);
+      if (key) excludeTitles.add(key);
     }
 
-    void fetchNextSimilarTrack(currentTrack, excludeIds, versionAtStart).then(
-      (nextSim) => {
-        if (!nextSim || contextVersionRef.current !== versionAtStart) return;
-        setQueue((prev) => {
-          if (
-            prev.some(
-              (t) =>
-                t.id === nextSim.id ||
-                (nextSim.videoId && t.videoId === nextSim.videoId),
-            )
-          ) {
-            return prev;
-          }
-          return [...prev, nextSim];
-        });
-      },
-    );
+    void fetchNextSimilarTrack(
+      currentTrack,
+      excludeIds,
+      excludeTitles,
+      versionAtStart,
+    ).then((nextSim) => {
+      if (!nextSim || contextVersionRef.current !== versionAtStart) return;
+      const nextKey = normalizeTitleKey(nextSim.title);
+      setQueue((prev) => {
+        if (
+          prev.some(
+            (t) =>
+              t.id === nextSim.id ||
+              (nextSim.videoId && t.videoId === nextSim.videoId) ||
+              (Boolean(nextKey) && normalizeTitleKey(t.title) === nextKey),
+          )
+        ) {
+          return prev;
+        }
+        return [...prev, nextSim];
+      });
+    });
   }, [currentTrack, fetchNextSimilarTrack, queue, queueIndex, queueMode, repeat]);
 
   useEffect(() => {
@@ -921,25 +943,33 @@ export function App() {
 
       const versionAtStart = contextVersionRef.current;
       const excludeIds = new Set<string>();
+      const excludeTitles = new Set<string>();
+      const currentKey = normalizeTitleKey(currentTrack.title);
+      if (currentKey) excludeTitles.add(currentKey);
       for (const item of queue) {
         excludeIds.add(item.id);
         if (item.videoId) excludeIds.add(item.videoId);
+        const key = normalizeTitleKey(item.title);
+        if (key) excludeTitles.add(key);
       }
 
-      void fetchNextSimilarTrack(currentTrack, excludeIds, versionAtStart).then(
-        (nextSim) => {
-          if (!nextSim || contextVersionRef.current !== versionAtStart) {
-            setCurrentTimeSec(0);
-            return;
-          }
-          const baseQueue = queueRef.current;
-          const idx = baseQueue.length;
-          setQueueMode("radio");
-          setQueue([...baseQueue, nextSim]);
-          setQueueIndex(idx);
-          void startTrackPlayback(nextSim, { queueIndex: idx });
-        },
-      );
+      void fetchNextSimilarTrack(
+        currentTrack,
+        excludeIds,
+        excludeTitles,
+        versionAtStart,
+      ).then((nextSim) => {
+        if (!nextSim || contextVersionRef.current !== versionAtStart) {
+          setCurrentTimeSec(0);
+          return;
+        }
+        const baseQueue = queueRef.current;
+        const idx = baseQueue.length;
+        setQueueMode("radio");
+        setQueue([...baseQueue, nextSim]);
+        setQueueIndex(idx);
+        void startTrackPlayback(nextSim, { queueIndex: idx });
+      });
       return;
     }
 
