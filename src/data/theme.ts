@@ -11,6 +11,7 @@ export interface ThemeSettings {
   secondary: string;
   glassIntensity: number;
   dynamicBackdrop: boolean;
+  liquidGlass: boolean;
 }
 
 export const ACCENT_PRESETS: AccentPreset[] = [
@@ -32,6 +33,7 @@ export const DEFAULT_THEME: ThemeSettings = {
   secondary: "#7a5afd",
   glassIntensity: 42,
   dynamicBackdrop: true,
+  liquidGlass: true,
 };
 
 const STORAGE_KEY = "soniq.theme";
@@ -67,4 +69,6 @@ export function applyTheme(theme: ThemeSettings): void {
   root.style.setProperty("--accent-secondary", theme.secondary);
   root.style.setProperty("--glass-alpha", alpha.toFixed(2));
   root.style.setProperty("--glass-blur", `${blur}px`);
+  root.dataset.liquidGlass = theme.liquidGlass ? "on" : "off";
+  root.style.setProperty("--glass-saturation", theme.liquidGlass ? "190%" : "125%");
 }

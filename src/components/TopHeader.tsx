@@ -4,6 +4,10 @@ import backIcon from "../assets/icons/back.svg";
 import forwardIcon from "../assets/icons/forward.svg";
 import paletteIcon from "../assets/icons/palette.svg";
 import { ACCENT_PRESETS, ThemeSettings } from "../data/theme";
+import {
+  handleLiquidPointerLeave,
+  handleLiquidPointerMove,
+} from "../utils/liquidSpecular";
 
 export interface YtmAccount {
   connected: boolean;
@@ -24,6 +28,7 @@ interface TopHeaderProps {
   theme: ThemeSettings;
   onSelectPreset: (presetId: string) => void;
   onCustomAccent: (hex: string) => void;
+  onToggleLiquidGlass: () => void;
   account: YtmAccount;
   authError: string | null;
   onLoginGoogle: (forceChooseAccount: boolean) => void;
@@ -51,6 +56,7 @@ export function TopHeader({
   theme,
   onSelectPreset,
   onCustomAccent,
+  onToggleLiquidGlass,
   account,
   authError,
   onLoginGoogle,
@@ -127,6 +133,8 @@ export function TopHeader({
       className="top-header"
       data-tauri-drag-region
       onDoubleClick={handleHeaderDoubleClick}
+      onPointerMove={handleLiquidPointerMove}
+      onPointerLeave={handleLiquidPointerLeave}
     >
       <div className="header-left" data-tauri-drag-region>
         <div className="brand-mark" data-tauri-drag-region>
@@ -368,6 +376,23 @@ export function TopHeader({
                   onChange={(e) => onCustomAccent(e.target.value)}
                 />
               </label>
+            </div>
+
+            <div className="theme-toggle-row">
+              <div>
+                <div className="theme-toggle-label">Liquid Glass</div>
+                <div className="theme-toggle-sub">Refracción y brillo especular</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={theme.liquidGlass}
+                aria-label="Activar o desactivar Liquid Glass"
+                className={`lg-switch ${theme.liquidGlass ? "lg-switch--on" : ""}`}
+                onClick={onToggleLiquidGlass}
+              >
+                <span className="lg-switch__thumb" />
+              </button>
             </div>
           </div>
         )}

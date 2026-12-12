@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FullscreenLyrics } from "./components/FullscreenLyrics";
 import { HomeView } from "./components/HomeView";
 import { LibraryFilter, LibrarySidebar } from "./components/LibrarySidebar";
+import { LiquidGlassDefs } from "./components/LiquidGlassDefs";
 import { NowPlayingPanel } from "./components/NowPlayingPanel";
 import { PlayerDock } from "./components/PlayerDock";
 import { SearchView } from "./components/SearchView";
@@ -786,6 +787,13 @@ export function App() {
     }));
   };
 
+  const handleToggleLiquidGlass = () => {
+    setTheme((prev) => ({
+      ...prev,
+      liquidGlass: !prev.liquidGlass,
+    }));
+  };
+
   const openPlaylistOrBrowseItem = async (item: PlaylistItem, autoPlay = false) => {
     setSearchQuery("");
     const existsInSidebar = playlists.some((p) => p.id === item.id);
@@ -1140,6 +1148,7 @@ export function App() {
 
   return (
     <div className="app-shell">
+      <LiquidGlassDefs enabled={theme.liquidGlass} />
       {renderAudioSlot(0, audioARef)}
       {renderAudioSlot(1, audioBRef)}
 
@@ -1190,6 +1199,7 @@ export function App() {
         theme={theme}
         onSelectPreset={handleSelectPreset}
         onCustomAccent={handleCustomAccent}
+        onToggleLiquidGlass={handleToggleLiquidGlass}
         account={account}
         authError={authError}
         onLoginGoogle={handleLoginGoogle}

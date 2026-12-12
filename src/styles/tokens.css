@@ -23,6 +23,18 @@
   --glass-blur: 28px;
   --glass-card-blur: 18px;
   --header-blur: 24px;
+  --glass-saturation: 190%;
+
+  --lg-border-top: rgba(255, 255, 255, 0.34);
+  --lg-border-side: rgba(255, 255, 255, 0.14);
+  --lg-border-accent: color-mix(in oklab, var(--accent) 26%, rgba(255, 255, 255, 0.1));
+  --lg-sheen: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.13) 0%,
+    rgba(255, 255, 255, 0.03) 26%,
+    transparent 56%,
+    rgba(255, 255, 255, 0.04) 100%
+  );
 
   --accent: #ff4c84;
   --accent-secondary: #7a5afd;

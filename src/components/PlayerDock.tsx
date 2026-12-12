@@ -1,4 +1,8 @@
 import { Track, formatTime } from "../data/mockLibrary";
+import {
+  handleLiquidPointerLeave,
+  handleLiquidPointerMove,
+} from "../utils/liquidSpecular";
 
 interface PlayerDockProps {
   currentTrack: Track;
@@ -63,7 +67,12 @@ export function PlayerDock({
   };
 
   return (
-    <footer className="player-dock" aria-label="Controles de reproducción">
+    <footer
+      className="player-dock"
+      aria-label="Controles de reproducción"
+      onPointerMove={handleLiquidPointerMove}
+      onPointerLeave={handleLiquidPointerLeave}
+    >
       <div className="dock-left">
         <div
           className="dock-cover"

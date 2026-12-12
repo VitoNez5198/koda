@@ -1,6 +1,10 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
 import { LyricLine, Track, formatTime } from "../data/mockLibrary";
+import {
+  handleLiquidPointerLeave,
+  handleLiquidPointerMove,
+} from "../utils/liquidSpecular";
 
 interface FullscreenLyricsProps {
   currentTrack: Track;
@@ -190,7 +194,11 @@ export function FullscreenLyrics({
       </div>
 
       <div className="fs-lyrics-grid">
-        <section className="fs-lyrics-track-card">
+        <section
+          className="fs-lyrics-track-card"
+          onPointerMove={handleLiquidPointerMove}
+          onPointerLeave={handleLiquidPointerLeave}
+        >
           <div
             className="fs-lyrics-cover"
             style={{ background: currentTrack.coverGradient }}
