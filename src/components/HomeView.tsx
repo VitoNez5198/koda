@@ -104,6 +104,14 @@ function TrackListRow({
       </div>
 
       <div className="track-row__actions">
+        <span className="track-row__wave" aria-hidden="true">
+          <span className="material-symbol material-symbol--filled" style={{ fontSize: 16 }}>
+            play_arrow
+          </span>
+          <span className="material-symbol" style={{ fontSize: 16 }}>
+            graphic_eq
+          </span>
+        </span>
         {track.durationSec > 0 && (
           <span className="track-row__duration">{formatTime(track.durationSec)}</span>
         )}
@@ -261,7 +269,41 @@ export function HomeView({
   return (
     <main className="glass-pane center-pane scroller">
       <section className="hero-banner" aria-label="Hecho para ti">
-        <div>
+        <svg
+          className="hero-silk-art"
+          viewBox="0 0 900 300"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <defs>
+            <linearGradient id="soniq-hero-silk-a" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.18" />
+              <stop offset="48%" stopColor="var(--accent)" stopOpacity="0.72" />
+              <stop offset="100%" stopColor="var(--accent-secondary)" stopOpacity="0.65" />
+            </linearGradient>
+            <linearGradient id="soniq-hero-silk-b" x1="15%" y1="100%" x2="95%" y2="0%">
+              <stop offset="0%" stopColor="var(--accent-secondary)" stopOpacity="0.15" />
+              <stop offset="55%" stopColor="var(--accent)" stopOpacity="0.58" />
+              <stop offset="100%" stopColor="#ffffff" stopOpacity="0.45" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M220,320 C350,240 430,85 605,70 C745,58 830,135 920,40 L920,320 Z"
+            fill="url(#soniq-hero-silk-a)"
+          />
+          <path
+            d="M340,320 C475,210 545,145 705,155 C805,162 855,95 920,10 L920,320 Z"
+            fill="url(#soniq-hero-silk-b)"
+          />
+          <path
+            d="M120,260 C310,165 445,255 620,130 C745,42 835,95 920,75"
+            fill="none"
+            stroke="rgba(255,255,255,0.28)"
+            strokeWidth="2"
+          />
+        </svg>
+
+        <div className="hero-content">
           <div className="hero-eyebrow">
             {connected ? "SINCRONIZADO CON YOUTUBE MUSIC" : "MODO LOCAL · CONECTA TU CUENTA"}
           </div>
@@ -274,8 +316,10 @@ export function HomeView({
         </div>
 
         <div className="hero-actions">
-          <button type="button" className="primary-cta" onClick={() => onPlayMix()}>
-            <img src={playIcon} width={15} height={15} alt="" />
+          <button type="button" className="hero-glass-cta" onClick={() => onPlayMix()}>
+            <span className="material-symbol material-symbol--filled" style={{ fontSize: 18 }}>
+              play_arrow
+            </span>
             <span>Reproducir Mix</span>
           </button>
 

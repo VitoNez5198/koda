@@ -15,6 +15,8 @@ interface PlayerDockProps {
   isMuted: boolean;
   shuffle: boolean;
   repeat: boolean;
+  isLiked: boolean;
+  expandedPlayerOpen: boolean;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -23,6 +25,8 @@ interface PlayerDockProps {
   onToggleMute: () => void;
   onToggleShuffle: () => void;
   onToggleRepeat: () => void;
+  onToggleLike: () => void;
+  onToggleExpandedPlayer: () => void;
   onOpenFullscreenLyrics: () => void;
 }
 
@@ -37,6 +41,8 @@ export function PlayerDock({
   isMuted,
   shuffle,
   repeat,
+  isLiked,
+  expandedPlayerOpen,
   onTogglePlay,
   onPrev,
   onNext,
@@ -45,6 +51,8 @@ export function PlayerDock({
   onToggleMute,
   onToggleShuffle,
   onToggleRepeat,
+  onToggleLike,
+  onToggleExpandedPlayer,
   onOpenFullscreenLyrics,
 }: PlayerDockProps) {
   const totalSec = durationSec > 0 ? durationSec : currentTrack.durationSec;
@@ -74,24 +82,60 @@ export function PlayerDock({
       onPointerLeave={handleLiquidPointerLeave}
     >
       <div className="dock-left">
-        <div
-          className="dock-cover"
-          style={{ background: currentTrack.coverGradient }}
-          aria-hidden="true"
+        <button
+          type="button"
+          className="dock-cover-btn"
+          title={expandedPlayerOpen ? "Volver al inicio" : "Abrir reproductor en grande"}
+          aria-label="Abrir reproductor en grande"
+          onClick={onToggleExpandedPlayer}
         >
-          {currentTrack.thumbnailUrl && (
-            <img
-              src={currentTrack.thumbnailUrl}
-              alt=""
-              className="cover-img"
-              referrerPolicy="no-referrer"
-            />
-          )}
-        </div>
-        <div style={{ minWidth: 0 }}>
+          <div
+            className="dock-cover"
+            style={{ background: currentTrack.coverGradient }}
+          >
+            {currentTrack.thumbnailUrl && (
+              <img
+                src={currentTrack.thumbnailUrl}
+                alt={currentTrack.title}
+                className="cover-img"
+                referrerPolicy="no-referrer"
+              />
+            )}
+          </div>
+        </button>
+
+        <div className="dock-meta">
           <div className="dock-title">{currentTrack.title}</div>
           <div className="dock-artist">{currentTrack.artist}</div>
         </div>
+
+        <button
+          type="button"
+          className={`dock-like-btn ${isLiked ? "dock-like-btn--active" : ""}`}
+          aria-label={isLiked ? "Quitar de Me gusta" : "Guardar en Me gusta"}
+          title={isLiked ? "Quitar de Me gusta" : "Guardar en Me gusta"}
+          onClick={onToggleLike}
+        >
+          <span
+            className={`material-symbol ${isLiked ? "material-symbol--filled" : ""}`}
+            style={{ fontSize: 18 }}
+          >
+            favorite
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className={`dock-expand-btn ${expandedPlayerOpen ? "dock-expand-btn--active" : ""}`}
+          title={expandedPlayerOpen ? "Contraer reproductor" : "Reproductor en grande"}
+          aria-label={expandedPlayerOpen ? "Contraer reproductor" : "Reproductor en grande"}
+          aria-pressed={expandedPlayerOpen}
+          onClick={onToggleExpandedPlayer}
+        >
+          <span className="material-symbol" style={{ fontSize: 16 }}>
+            {expandedPlayerOpen ? "close_fullscreen" : "open_in_full"}
+          </span>
+        </button>
       </div>
 
       <div className="dock-center">
@@ -172,6 +216,7 @@ export function PlayerDock({
             onClick={handleBarSeek}
           >
             <div className="bar-fill" style={{ width: `${progressPct}%` }} />
+            <span className="bar-thumb" style={{ left: `${progressPct}%` }} />
           </div>
           <span className="time-label time-label--end">
             {totalSec > 0 ? formatTime(totalSec) : "--:--"}
@@ -208,6 +253,7 @@ export function PlayerDock({
               className="bar-fill bar-fill--neutral"
               style={{ width: `${displayedVolume}%` }}
             />
+            <span className="bar-thumb" style={{ left: `${displayedVolume}%` }} />
           </div>
         </div>
 
@@ -218,8 +264,8 @@ export function PlayerDock({
           aria-label="Letras en pantalla completa"
           onClick={onOpenFullscreenLyrics}
         >
-          <span className="material-symbol" style={{ fontSize: 18 }}>
-            open_in_full
+          <span className="material-symbol" style={{ fontSize: 19 }}>
+            fullscreen
           </span>
         </button>
       </div>

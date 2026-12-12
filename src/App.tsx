@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ExpandedPlayerView } from "./components/ExpandedPlayerView";
 import { FullscreenLyrics } from "./components/FullscreenLyrics";
 import { HomeView } from "./components/HomeView";
 import { LibraryFilter, LibrarySidebar } from "./components/LibrarySidebar";
@@ -119,6 +120,7 @@ export function App() {
   const [lyricsSource, setLyricsSource] = useState<string>("Letras de ejemplo");
   const [lyricsLoading, setLyricsLoading] = useState<boolean>(false);
   const [lyricsFullscreenOpen, setLyricsFullscreenOpen] = useState<boolean>(false);
+  const [expandedPlayerOpen, setExpandedPlayerOpen] = useState<boolean>(false);
   const [lyricOffsets, setLyricOffsets] = useState<Record<string, number>>({});
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -338,6 +340,7 @@ export function App() {
     setCurrentTimeSec(0);
     setAudioDurationSec(0);
     setLyricsFullscreenOpen(false);
+    setExpandedPlayerOpen(false);
     setContextMenu(null);
     setSearchQuery("");
     setSearchResults(null);
@@ -1152,8 +1155,17 @@ export function App() {
   };
 
   const isSearching = searchQuery.trim().length > 0;
-  const canGoBack = isSearching || selectedPlaylist !== null;
+  const canGoBack = isSearching || selectedPlaylist !== null || expandedPlayerOpen;
   const activeMenuTrackId = contextMenu?.track.id ?? null;
+
+  const expandedPlaylistTracks = useMemo(() => {
+    if (selectedPlaylist) return playlistTracks;
+    if (homeTracks.length > 0) return homeTracks;
+    return queue;
+  }, [homeTracks, playlistTracks, queue, selectedPlaylist]);
+
+  const expandedPlaylistTitle =
+    selectedPlaylist?.title || currentTrack.playlistName || "Selección rápida";
 
   const renderAudioSlot = (
     slot: 0 | 1,
@@ -1252,12 +1264,14 @@ export function App() {
             onSearchChange={(val) => {
               setSearchQuery(val);
               if (val.trim()) {
+                setExpandedPlayerOpen(false);
                 setActivePlaylistId(null);
                 setActiveBrowseItem(null);
               }
             }}
             searchInputRef={searchInputRef}
             onGoHome={() => {
+              setExpandedPlayerOpen(false);
               setSearchQuery("");
               setActivePlaylistId(null);
               setActiveBrowseItem(null);
@@ -1265,7 +1279,9 @@ export function App() {
             canGoBack={canGoBack}
             canGoForward={false}
             onBack={() => {
-              if (isSearching) {
+              if (expandedPlayerOpen) {
+                setExpandedPlayerOpen(false);
+              } else if (isSearching) {
                 setSearchQuery("");
               } else {
                 setActivePlaylistId(null);
@@ -1283,26 +1299,71 @@ export function App() {
             onLogout={handleLogout}
           />
 
-      <div
-        className={`workspace-grid ${
-          libraryCollapsed ? "workspace-grid--library-collapsed" : ""
-        }`}
-      >
-        <LibrarySidebar
-          items={playlists}
-          filter={libraryFilter}
-          onFilterChange={setLibraryFilter}
-          selectedId={activePlaylistId}
-          playingPlaylistName={currentTrack.playlistName}
-          likedCount={likedIds.length}
-          connected={account.connected}
-          syncing={syncingLibrary}
-          collapsed={libraryCollapsed}
-          onToggleCollapse={handleToggleLibraryCollapse}
-          onSyncLibrary={() => void syncAccountData(true)}
+      {expandedPlayerOpen ? (
+        <ExpandedPlayerView
+          currentTrack={currentTrack}
+          isPlaying={isPlaying}
+          audioLoading={audioLoading}
+          qualityLabel={qualityLabel}
+          currentTimeSec={currentTimeSec}
+          durationSec={audioDurationSec}
+          shuffle={shuffle}
+          repeat={repeat}
+          isLiked={likedIds.includes(currentTrack.id)}
+          lyrics={lyricsLines}
+          lyricsSynced={lyricsSynced}
+          lyricsSource={lyricsSource}
+          lyricsLoading={lyricsLoading}
+          lyricOffsetSec={currentLyricOffset}
+          queue={queue}
+          playlistTitle={expandedPlaylistTitle}
+          playlistTracks={expandedPlaylistTracks}
+          activePlaylist={selectedPlaylist}
+          playlists={playlists}
+          playlistLoading={playlistLoading}
+          activeMenuTrackId={activeMenuTrackId}
+          fullscreenOpen={lyricsFullscreenOpen}
+          onClose={() => setExpandedPlayerOpen(false)}
+          onTogglePlay={handleTogglePlay}
+          onPrev={handlePrev}
+          onNext={handleNext}
+          onSeek={handleSeek}
+          onToggleShuffle={() => setShuffle((prev) => !prev)}
+          onToggleRepeat={() => setRepeat((prev) => !prev)}
+          onToggleLike={() => handleToggleLike(currentTrack)}
+          onShareTrack={handleShareTrack}
+          onChangeOffset={handleChangeLyricOffset}
+          onResetOffset={handleResetLyricOffset}
+          onOpenFullscreenLyrics={() => setLyricsFullscreenOpen(true)}
+          onSelectTrack={(track) => void startTrackPlayback(track)}
           onSelectPlaylist={(item) => void openPlaylistOrBrowseItem(item, false)}
-          onCreatePlaylist={handleCreatePlaylist}
+          onClearQueue={handleClearQueue}
+          onOpenTrackMenu={openTrackMenu}
         />
+      ) : (
+        <div
+          className={`workspace-grid ${
+            libraryCollapsed ? "workspace-grid--library-collapsed" : ""
+          }`}
+        >
+          <LibrarySidebar
+            items={playlists}
+            filter={libraryFilter}
+            onFilterChange={setLibraryFilter}
+            selectedId={activePlaylistId}
+            playingPlaylistName={currentTrack.playlistName}
+            likedCount={likedIds.length}
+            connected={account.connected}
+            syncing={syncingLibrary}
+            collapsed={libraryCollapsed}
+            onToggleCollapse={handleToggleLibraryCollapse}
+            onSyncLibrary={() => void syncAccountData(true)}
+            onSelectPlaylist={(item) => {
+              setExpandedPlayerOpen(false);
+              void openPlaylistOrBrowseItem(item, false);
+            }}
+            onCreatePlaylist={handleCreatePlaylist}
+          />
 
         {isSearching ? (
           <SearchView
@@ -1348,25 +1409,26 @@ export function App() {
           />
         )}
 
-        <NowPlayingPanel
-          currentTrack={currentTrack}
-          currentTimeSec={currentTimeSec}
-          isLiked={likedIds.includes(currentTrack.id)}
-          onToggleLike={() => handleToggleLike(currentTrack)}
-          lyrics={lyricsLines}
-          lyricsSynced={lyricsSynced}
-          lyricsSource={lyricsSource}
-          lyricsLoading={lyricsLoading}
-          lyricOffsetSec={currentLyricOffset}
-          onSeek={handleSeek}
-          onOpenFullscreenLyrics={() => setLyricsFullscreenOpen(true)}
-          queue={queue}
-          activeMenuTrackId={activeMenuTrackId}
-          onSelectTrack={(track) => void startTrackPlayback(track)}
-          onClearQueue={handleClearQueue}
-          onOpenQueueTrackMenu={(e, track) => openTrackMenu(e, track, null, true)}
-        />
-      </div>
+          <NowPlayingPanel
+            currentTrack={currentTrack}
+            currentTimeSec={currentTimeSec}
+            isLiked={likedIds.includes(currentTrack.id)}
+            onToggleLike={() => handleToggleLike(currentTrack)}
+            lyrics={lyricsLines}
+            lyricsSynced={lyricsSynced}
+            lyricsSource={lyricsSource}
+            lyricsLoading={lyricsLoading}
+            lyricOffsetSec={currentLyricOffset}
+            onSeek={handleSeek}
+            onOpenFullscreenLyrics={() => setLyricsFullscreenOpen(true)}
+            queue={queue}
+            activeMenuTrackId={activeMenuTrackId}
+            onSelectTrack={(track) => void startTrackPlayback(track)}
+            onClearQueue={handleClearQueue}
+            onOpenQueueTrackMenu={(e, track) => openTrackMenu(e, track, null, true)}
+          />
+        </div>
+      )}
 
       <PlayerDock
         currentTrack={currentTrack}
@@ -1379,6 +1441,8 @@ export function App() {
         isMuted={isMuted}
         shuffle={shuffle}
         repeat={repeat}
+        isLiked={likedIds.includes(currentTrack.id)}
+        expandedPlayerOpen={expandedPlayerOpen}
         onTogglePlay={handleTogglePlay}
         onPrev={handlePrev}
         onNext={handleNext}
@@ -1390,6 +1454,8 @@ export function App() {
         onToggleMute={() => setIsMuted((prev) => !prev)}
         onToggleShuffle={() => setShuffle((prev) => !prev)}
         onToggleRepeat={() => setRepeat((prev) => !prev)}
+        onToggleLike={() => handleToggleLike(currentTrack)}
+        onToggleExpandedPlayer={() => setExpandedPlayerOpen((prev) => !prev)}
         onOpenFullscreenLyrics={() => setLyricsFullscreenOpen(true)}
       />
 

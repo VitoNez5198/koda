@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import backIcon from "../assets/icons/back.svg";
 import forwardIcon from "../assets/icons/forward.svg";
 import paletteIcon from "../assets/icons/palette.svg";
+import soniqMarkIcon from "../assets/icons/soniq-mark.svg";
 import { ACCENT_PRESETS, ThemeSettings } from "../data/theme";
 import {
   handleLiquidPointerLeave,
@@ -139,11 +140,9 @@ export function TopHeader({
       <div className="header-left" data-tauri-drag-region>
         <div className="brand-mark" data-tauri-drag-region>
           <span className="brand-icon" aria-hidden="true">
-            <span className="brand-bar brand-bar--1" />
-            <span className="brand-bar brand-bar--2" />
-            <span className="brand-bar brand-bar--3" />
+            <img src={soniqMarkIcon} width={14} height={14} alt="" />
           </span>
-          <span className="brand-name">Soniq</span>
+          <span className="brand-name">soniq</span>
         </div>
 
         <div className="history-nav">
@@ -167,20 +166,6 @@ export function TopHeader({
           </button>
         </div>
 
-        <div
-          className="status-pill"
-          title={
-            account.connected
-              ? `Conectado como ${account.name}`
-              : "Inicia sesión con tu cuenta de Google"
-          }
-        >
-          <span className={`status-dot ${account.connected ? "" : "status-dot--idle"}`} />
-          <span>{account.connected ? "YT Music" : "Sin cuenta"}</span>
-        </div>
-      </div>
-
-      <div className="header-center">
         <button
           type="button"
           className="home-btn home-btn--active"
@@ -192,7 +177,9 @@ export function TopHeader({
             home
           </span>
         </button>
+      </div>
 
+      <div className="header-center">
         <label className="search-field">
           <span className="material-symbol search-field__icon" aria-hidden="true">
             search
@@ -223,16 +210,16 @@ export function TopHeader({
       <div className="header-right" ref={rightAreaRef}>
         <button
           type="button"
-          className={`theme-trigger ${themeOpen ? "theme-trigger--open" : ""}`}
+          className={`theme-icon-btn ${themeOpen ? "theme-icon-btn--open" : ""}`}
+          title="Personalizar tema"
+          aria-label="Personalizar tema"
           onClick={() => {
             setProfileOpen(false);
             setThemeOpen((prev) => !prev);
           }}
           aria-expanded={themeOpen}
         >
-          <img src={paletteIcon} width={14} height={14} alt="" />
-          <span>Tema</span>
-          <span className="theme-swatch-mini" />
+          <img src={paletteIcon} width={15} height={15} alt="" />
         </button>
 
         <button
