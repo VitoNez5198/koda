@@ -14,8 +14,9 @@ interface NowPlayingPanelProps {
   onSeek: (sec: number) => void;
   onOpenFullscreenLyrics: () => void;
   queue: Track[];
+  currentQueueIndex: number;
   activeMenuTrackId: string | null;
-  onSelectTrack: (track: Track) => void;
+  onSelectTrack: (track: Track, queueIdx: number) => void;
   onClearQueue: () => void;
   onOpenQueueTrackMenu: (event: React.MouseEvent, track: Track) => void;
 }
@@ -33,6 +34,7 @@ export function NowPlayingPanel({
   onSeek,
   onOpenFullscreenLyrics,
   queue,
+  currentQueueIndex,
   activeMenuTrackId,
   onSelectTrack,
   onClearQueue,
@@ -204,7 +206,11 @@ export function NowPlayingPanel({
                 </div>
               ) : (
                 queue.map((track, idx) => {
-                  const isCurrent = track.id === currentTrack.id;
+                  const hasValidIdx =
+                    currentQueueIndex >= 0 && currentQueueIndex < queue.length;
+                  const isCurrent = hasValidIdx
+                    ? idx === currentQueueIndex
+                    : track.id === currentTrack.id;
                   const isMenuOpen = track.id === activeMenuTrackId;
                   return (
                     <div
@@ -214,11 +220,11 @@ export function NowPlayingPanel({
                       className={`queue-item ${isCurrent ? "queue-item--active" : ""} ${
                         isMenuOpen ? "queue-item--menu-open" : ""
                       }`}
-                      onClick={() => onSelectTrack(track)}
+                      onClick={() => onSelectTrack(track, idx)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          onSelectTrack(track);
+                          onSelectTrack(track, idx);
                         }
                       }}
                       onContextMenu={(e) => {

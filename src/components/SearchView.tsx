@@ -17,7 +17,7 @@ interface SearchViewProps {
   error: string | null;
   currentTrackId: string;
   activeMenuTrackId: string | null;
-  onPlayTrack: (track: Track) => void;
+  onPlayTrack: (track: Track, contextTracks?: Track[]) => void;
   onOpenBrowseItem: (item: PlaylistItem) => void;
   onOpenTrackMenu: (event: React.MouseEvent, track: Track) => void;
   onPrefetchTrack?: (track: Track) => void;
@@ -55,22 +55,23 @@ export function SearchView({
 
   const handlePlayTop = () => {
     if (top?.videoId) {
-      onPlayTrack({
+      const topTrack: Track = {
         id: top.videoId,
         videoId: top.videoId,
         title: top.title,
         artist: top.subtitle,
         album: "",
-        durationSec: 180,
+        durationSec: 0,
         coverGradient: "linear-gradient(135deg, #2b1e4a 0%, #ff4c84 100%)",
         thumbnailUrl: top.thumbnailUrl ?? undefined,
         playlistName: "Búsqueda",
         lyrics: [{ timeSec: 0, text: `${top.title} — ${top.subtitle}` }],
-      });
+      };
+      onPlayTrack(topTrack, [topTrack]);
       return;
     }
     if (songs[0]) {
-      onPlayTrack(songs[0]);
+      onPlayTrack(songs[0], [songs[0]]);
       return;
     }
     if (top?.browseId) {
@@ -100,14 +101,14 @@ export function SearchView({
             className={`track-row ${isActive ? "track-row--active" : ""} ${
               isMenuOpen ? "track-row--menu-open" : ""
             }`}
-            onClick={() => onPlayTrack(track)}
+            onClick={() => onPlayTrack(track, [track])}
             onMouseDown={() => onPrefetchTrack?.(track)}
             onMouseEnter={() => onPrefetchTrack?.(track)}
             onMouseLeave={() => onCancelPrefetch?.()}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
-                onPlayTrack(track);
+                onPlayTrack(track, [track]);
               }
             }}
             onContextMenu={(e) => {

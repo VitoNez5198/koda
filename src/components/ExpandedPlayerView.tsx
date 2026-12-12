@@ -16,6 +16,7 @@ interface ExpandedPlayerViewProps {
   lyricsLoading: boolean;
   lyricOffsetSec: number;
   queue: Track[];
+  currentQueueIndex: number;
   playlistTitle: string;
   playlistTracks: Track[];
   activePlaylist: PlaylistItem | null;
@@ -28,7 +29,8 @@ interface ExpandedPlayerViewProps {
   onChangeOffset: (delta: number) => void;
   onResetOffset: () => void;
   onOpenFullscreenLyrics: () => void;
-  onSelectTrack: (track: Track) => void;
+  onSelectQueueTrack: (track: Track, queueIdx: number) => void;
+  onSelectPlaylistTrack: (track: Track, contextTracks: Track[]) => void;
   onSelectPlaylist: (item: PlaylistItem) => void;
   onClearQueue: () => void;
   onOpenTrackMenu: (
@@ -48,6 +50,7 @@ export function ExpandedPlayerView({
   lyricsLoading,
   lyricOffsetSec,
   queue,
+  currentQueueIndex,
   playlistTitle,
   playlistTracks,
   activePlaylist,
@@ -60,7 +63,8 @@ export function ExpandedPlayerView({
   onChangeOffset,
   onResetOffset,
   onOpenFullscreenLyrics,
-  onSelectTrack,
+  onSelectQueueTrack,
+  onSelectPlaylistTrack,
   onSelectPlaylist,
   onClearQueue,
   onOpenTrackMenu,
@@ -113,8 +117,19 @@ export function ExpandedPlayerView({
   ) => (
     <div className="expanded-queue-list scroller">
       {items.map((track, idx) => {
-        const isCurrent = track.id === currentTrack.id;
+        const hasValidIdx =
+          inQueue && currentQueueIndex >= 0 && currentQueueIndex < items.length;
+        const isCurrent = hasValidIdx
+          ? idx === currentQueueIndex
+          : track.id === currentTrack.id;
         const isMenuOpen = track.id === activeMenuTrackId;
+        const handleActivate = () => {
+          if (inQueue) {
+            onSelectQueueTrack(track, idx);
+          } else {
+            onSelectPlaylistTrack(track, items);
+          }
+        };
         return (
           <div
             key={`${track.id}-${idx}`}
@@ -123,11 +138,11 @@ export function ExpandedPlayerView({
             className={`expanded-queue-row ${
               isCurrent ? "expanded-queue-row--active" : ""
             } ${isMenuOpen ? "track-row--menu-open" : ""}`}
-            onClick={() => onSelectTrack(track)}
+            onClick={handleActivate}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
-                onSelectTrack(track);
+                handleActivate();
               }
             }}
             onContextMenu={(e) => {

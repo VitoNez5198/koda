@@ -70,6 +70,21 @@ interface ContextMenuState {
   inQueue: boolean;
 }
 
+interface StartPlaybackOptions {
+  forceYtDlp?: boolean;
+  contextQueue?: Track[];
+  queueIndex?: number;
+}
+
+function resolveQueueIndex(list: Track[], storedIdx: number, trackId: string): number {
+  if (list.length === 0) return -1;
+  if (storedIdx >= 0 && storedIdx < list.length && list[storedIdx]?.id === trackId) {
+    return storedIdx;
+  }
+  const found = list.findIndex((t) => t.id === trackId);
+  return found >= 0 ? found : 0;
+}
+
 export function App() {
   const [theme, setTheme] = useState<ThemeSettings>(() => loadTheme());
   const [account, setAccount] = useState<YtmAccount>(GUEST_ACCOUNT);
@@ -103,6 +118,7 @@ export function App() {
   const [searchError, setSearchError] = useState<string | null>(null);
 
   const [queue, setQueue] = useState<Track[]>(INITIAL_TRACKS);
+  const [queueIndex, setQueueIndex] = useState<number>(0);
   const [currentTrack, setCurrentTrack] = useState<Track>(INITIAL_TRACKS[0]);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [audioLoading, setAudioLoading] = useState<boolean>(false);
@@ -140,6 +156,8 @@ export function App() {
   const inFlightPrefetchRef = useRef<Set<string>>(new Set());
   const hoverPrefetchTimerRef = useRef<number | null>(null);
   const retriedWithYtDlpRef = useRef<Set<string>>(new Set());
+  const queueLenRef = useRef<number>(queue.length);
+  queueLenRef.current = queue.length;
 
   const getAudioBySlot = useCallback((slot: 0 | 1) => {
     return slot === 0 ? audioARef.current : audioBRef.current;
@@ -268,8 +286,8 @@ export function App() {
           const realTracks = homeRes.quickPicks.map(dtoToTrack);
           setHomeTracks(realTracks);
           setQueue((prev) => {
-            const onlyReal = prev.filter((t) => Boolean(t.videoId));
-            return onlyReal.length > 0 ? onlyReal : realTracks;
+            const hasReal = prev.some((t) => Boolean(t.videoId));
+            return hasReal ? prev : realTracks;
           });
           setCurrentTrack((prev) => (!prev.videoId ? realTracks[0] : prev));
           realTracks.slice(0, 4).forEach((t) => {
@@ -379,6 +397,7 @@ export function App() {
           setQuickAccess(QUICK_ACCESS);
           setMixes(TODAY_MIXES);
           setQueue([]);
+          setQueueIndex(0);
           setCurrentTrack(INITIAL_TRACKS[0]);
           setLyricsLines([]);
           setYtmTracksByBrowseId({});
@@ -448,18 +467,27 @@ export function App() {
   }, [isMuted, volume]);
 
   const startTrackPlayback = useCallback(
-    async (track: Track, forceYtDlp = false) => {
+    async (track: Track, options?: StartPlaybackOptions) => {
+      const forceYtDlp = options?.forceYtDlp ?? false;
       const currentActive = getActiveAudio();
       const standbySlot: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
       const standbyAudio = getAudioBySlot(standbySlot);
       const reqId = ++playRequestIdRef.current;
 
-      setQueue((prev) => {
-        const cleaned = track.videoId ? prev.filter((t) => Boolean(t.videoId)) : prev;
-        return cleaned.some((t) => t.id === track.id)
-          ? cleaned
-          : [track, ...cleaned];
-      });
+      if (options?.contextQueue) {
+        const base = options.contextQueue.length > 0 ? options.contextQueue : [track];
+        const existingIdx = base.findIndex((t) => t.id === track.id);
+        const nextQueue = existingIdx >= 0 ? base : [track, ...base];
+        const nextIdx = existingIdx >= 0 ? existingIdx : 0;
+        setQueue(nextQueue);
+        setQueueIndex(nextIdx);
+      } else if (typeof options?.queueIndex === "number") {
+        setQueueIndex(Math.max(0, options.queueIndex));
+      } else if (!forceYtDlp && queueLenRef.current === 0) {
+        setQueue([track]);
+        setQueueIndex(0);
+      }
+
       setCurrentTrack(track);
       setCurrentTimeSec(0);
       setAudioDurationSec(track.durationSec);
@@ -667,12 +695,21 @@ export function App() {
 
   useEffect(() => {
     if (queue.length < 2) return;
-    const currentIdx = queue.findIndex((t) => t.id === currentTrack.id);
+    const currentIdx = resolveQueueIndex(queue, queueIndex, currentTrack.id);
     if (currentIdx === -1) return;
-    const nextIdx = (currentIdx + 1) % queue.length;
+    const nextIdx =
+      currentIdx + 1 < queue.length ? currentIdx + 1 : repeat ? 0 : -1;
+    if (nextIdx === -1) return;
+
     const nextTrack = queue[nextIdx];
+    const afterNextIdx =
+      nextIdx + 1 < queue.length
+        ? nextIdx + 1
+        : repeat && queue.length > 2
+          ? 0
+          : -1;
     const afterNextTrack =
-      queue.length > 2 ? queue[(currentIdx + 2) % queue.length] : null;
+      afterNextIdx >= 0 && afterNextIdx !== currentIdx ? queue[afterNextIdx] : null;
 
     const timer = window.setTimeout(() => {
       if (nextTrack?.videoId && nextTrack.videoId !== currentTrack.videoId) {
@@ -690,7 +727,7 @@ export function App() {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [currentTrack.id, currentTrack.videoId, prefetchTrackStream, queue]);
+  }, [currentTrack.id, currentTrack.videoId, prefetchTrackStream, queue, queueIndex, repeat]);
 
   useEffect(() => {
     if (!isPlaying || !currentTrack.videoId) return;
@@ -727,13 +764,31 @@ export function App() {
 
   const handleNext = useCallback(() => {
     if (queue.length === 0) return;
-    const idx = queue.findIndex((t) => t.id === currentTrack.id);
-    const nextIdx =
-      shuffle && queue.length > 1
-        ? (idx + 2) % queue.length
-        : (idx + 1) % queue.length;
-    void startTrackPlayback(queue[nextIdx]);
-  }, [currentTrack.id, queue, shuffle, startTrackPlayback]);
+    const currentIdx = resolveQueueIndex(queue, queueIndex, currentTrack.id);
+    let nextIdx = -1;
+
+    if (shuffle && queue.length > 1) {
+      let candidate = Math.floor(Math.random() * queue.length);
+      if (candidate === currentIdx) {
+        candidate = (currentIdx + 1) % queue.length;
+      }
+      nextIdx = candidate;
+    } else if (currentIdx + 1 < queue.length) {
+      nextIdx = currentIdx + 1;
+    } else if (repeat) {
+      nextIdx = 0;
+    } else {
+      const audio = getActiveAudio();
+      if (audio) {
+        audio.pause();
+      }
+      setIsPlaying(false);
+      setCurrentTimeSec(0);
+      return;
+    }
+
+    void startTrackPlayback(queue[nextIdx], { queueIndex: nextIdx });
+  }, [currentTrack.id, getActiveAudio, queue, queueIndex, repeat, shuffle, startTrackPlayback]);
 
   const handlePrev = useCallback(() => {
     if (queue.length === 0) return;
@@ -745,10 +800,31 @@ export function App() {
       setCurrentTimeSec(0);
       return;
     }
-    const idx = queue.findIndex((t) => t.id === currentTrack.id);
-    const prevIdx = (idx - 1 + queue.length) % queue.length;
-    void startTrackPlayback(queue[prevIdx]);
-  }, [currentTimeSec, currentTrack.id, currentTrack.videoId, getActiveAudio, queue, startTrackPlayback]);
+
+    const currentIdx = resolveQueueIndex(queue, queueIndex, currentTrack.id);
+    if (currentIdx > 0) {
+      const prevIdx = currentIdx - 1;
+      void startTrackPlayback(queue[prevIdx], { queueIndex: prevIdx });
+    } else if (repeat && queue.length > 1) {
+      const prevIdx = queue.length - 1;
+      void startTrackPlayback(queue[prevIdx], { queueIndex: prevIdx });
+    } else {
+      const audio = getActiveAudio();
+      if (audio && currentTrack.videoId) {
+        audio.currentTime = 0;
+      }
+      setCurrentTimeSec(0);
+    }
+  }, [
+    currentTimeSec,
+    currentTrack.id,
+    currentTrack.videoId,
+    getActiveAudio,
+    queue,
+    queueIndex,
+    repeat,
+    startTrackPlayback,
+  ]);
 
   const handleSeek = (sec: number) => {
     setCurrentTimeSec(sec);
@@ -833,6 +909,7 @@ export function App() {
     setQuickAccess(QUICK_ACCESS);
     setMixes(TODAY_MIXES);
     setQueue([]);
+    setQueueIndex(0);
     setCurrentTrack(INITIAL_TRACKS[0]);
     setLyricsLines([]);
     setYtmTracksByBrowseId({});
@@ -894,8 +971,7 @@ export function App() {
     const cached = ytmTracksByBrowseId[item.browseId];
     if (cached) {
       if (autoPlay && cached[0]) {
-        setQueue(cached);
-        void startTrackPlayback(cached[0]);
+        void startTrackPlayback(cached[0], { contextQueue: cached });
       } else {
         cached.slice(0, 4).forEach((t) => void prefetchTrackStream(t, false));
       }
@@ -911,8 +987,7 @@ export function App() {
         [item.browseId!]: tracks,
       }));
       if (autoPlay && tracks[0]) {
-        setQueue(tracks);
-        void startTrackPlayback(tracks[0]);
+        void startTrackPlayback(tracks[0], { contextQueue: tracks });
       } else {
         tracks.slice(0, 4).forEach((t) => void prefetchTrackStream(t, false));
       }
@@ -930,8 +1005,7 @@ export function App() {
       const firstReal = homeTracks.find((t) => Boolean(t.videoId));
       if (firstReal) {
         const realPool = homeTracks.filter((t) => Boolean(t.videoId));
-        setQueue(realPool);
-        void startTrackPlayback(firstReal);
+        void startTrackPlayback(firstReal, { contextQueue: realPool });
         return;
       }
       const firstMixWithId = mixes.find((m) => Boolean(m.browseId));
@@ -940,8 +1014,7 @@ export function App() {
         return;
       }
       if (homeTracks[0]) {
-        setQueue(homeTracks);
-        void startTrackPlayback(homeTracks[0]);
+        void startTrackPlayback(homeTracks[0], { contextQueue: homeTracks });
       }
       return;
     }
@@ -967,7 +1040,7 @@ export function App() {
       homeTracks.find((t) => t.playlistName.toLowerCase() === mix.title.toLowerCase()) ??
       homeTracks[1] ??
       homeTracks[0];
-    if (found) void startTrackPlayback(found);
+    if (found) void startTrackPlayback(found, { contextQueue: [found] });
   };
 
   const handleCreatePlaylist = () => {
@@ -995,24 +1068,36 @@ export function App() {
   };
 
   const handlePlayNext = (track: Track) => {
-    setQueue((prev) => {
-      const cleaned = track.videoId ? prev.filter((t) => Boolean(t.videoId)) : prev;
-      const currentIdx = cleaned.findIndex((t) => t.id === currentTrack.id);
-      if (currentIdx === -1) return [track, ...cleaned];
-      const nextTrack = cleaned[currentIdx + 1];
-      if (nextTrack?.id === track.id) return cleaned;
-      const copy = [...cleaned];
-      copy.splice(currentIdx + 1, 0, track);
-      return copy;
-    });
+    if (queue.length === 0) {
+      const base =
+        currentTrack.videoId && currentTrack.id !== track.id
+          ? [currentTrack, track]
+          : [track];
+      setQueue(base);
+      setQueueIndex(0);
+    } else {
+      setQueue((prev) => {
+        const idx = resolveQueueIndex(prev, queueIndex, currentTrack.id);
+        if (prev[idx + 1]?.id === track.id) return prev;
+        const copy = [...prev];
+        copy.splice(idx + 1, 0, track);
+        return copy;
+      });
+    }
     showToast("Se reproducirá a continuación");
   };
 
   const handleAddToQueue = (track: Track) => {
-    setQueue((prev) => {
-      const cleaned = track.videoId ? prev.filter((t) => Boolean(t.videoId)) : prev;
-      return [...cleaned, track];
-    });
+    if (queue.length === 0) {
+      const base =
+        currentTrack.videoId && currentTrack.id !== track.id
+          ? [currentTrack, track]
+          : [track];
+      setQueue(base);
+      setQueueIndex(0);
+    } else {
+      setQueue((prev) => [...prev, track]);
+    }
     showToast("Añadida a la cola");
   };
 
@@ -1028,6 +1113,7 @@ export function App() {
       }
     }
     setQueue([]);
+    setQueueIndex(0);
     setIsPlaying(false);
     setAudioLoading(false);
     setCurrentTimeSec(0);
@@ -1035,14 +1121,23 @@ export function App() {
   }, [showToast]);
 
   const handleRemoveFromQueue = (track: Track) => {
-    const nextQueue = queue.filter((t) => t.id !== track.id);
+    const activeIdx = resolveQueueIndex(queue, queueIndex, currentTrack.id);
+    const removedIdx = queue.findIndex((t) => t.id === track.id);
+    if (removedIdx === -1) return;
+
+    const nextQueue = queue.filter((_, idx) => idx !== removedIdx);
     if (nextQueue.length === 0) {
       handleClearQueue();
       return;
     }
+
     setQueue(nextQueue);
-    if (currentTrack.id === track.id) {
-      void startTrackPlayback(nextQueue[0]);
+    if (removedIdx === activeIdx) {
+      const nextActiveIdx = Math.min(removedIdx, nextQueue.length - 1);
+      setQueueIndex(nextActiveIdx);
+      void startTrackPlayback(nextQueue[nextActiveIdx], { queueIndex: nextActiveIdx });
+    } else if (removedIdx < activeIdx) {
+      setQueueIndex(Math.max(0, activeIdx - 1));
     }
     showToast("Quitada de la cola");
   };
@@ -1228,7 +1323,7 @@ export function App() {
           if (!retriedWithYtDlpRef.current.has(vid)) {
             retriedWithYtDlpRef.current.add(vid);
             streamCacheRef.current.delete(vid);
-            void startTrackPlayback(currentTrack, true);
+            void startTrackPlayback(currentTrack, { forceYtDlp: true });
             return;
           }
           setAudioLoading(false);
@@ -1347,6 +1442,7 @@ export function App() {
             lyricsLoading={lyricsLoading}
             lyricOffsetSec={currentLyricOffset}
             queue={queue}
+            currentQueueIndex={queueIndex}
             playlistTitle={expandedPlaylistTitle}
             playlistTracks={expandedPlaylistTracks}
             activePlaylist={selectedPlaylist}
@@ -1359,7 +1455,12 @@ export function App() {
             onChangeOffset={handleChangeLyricOffset}
             onResetOffset={handleResetLyricOffset}
             onOpenFullscreenLyrics={() => setLyricsFullscreenOpen(true)}
-            onSelectTrack={(track) => void startTrackPlayback(track)}
+            onSelectQueueTrack={(track, idx) =>
+              void startTrackPlayback(track, { queueIndex: idx })
+            }
+            onSelectPlaylistTrack={(track, contextTracks) =>
+              void startTrackPlayback(track, { contextQueue: contextTracks })
+            }
             onSelectPlaylist={(item) => void openPlaylistOrBrowseItem(item, false)}
             onClearQueue={handleClearQueue}
             onOpenTrackMenu={openTrackMenu}
@@ -1376,7 +1477,11 @@ export function App() {
                 error={searchError}
                 currentTrackId={currentTrack.id}
                 activeMenuTrackId={activeMenuTrackId}
-                onPlayTrack={(track) => void startTrackPlayback(track)}
+                onPlayTrack={(track, contextTracks) =>
+                  void startTrackPlayback(track, {
+                    contextQueue: contextTracks ?? [track],
+                  })
+                }
                 onOpenBrowseItem={(item) => void openPlaylistOrBrowseItem(item, false)}
                 onOpenTrackMenu={(e, track) => openTrackMenu(e, track, null, false)}
                 onPrefetchTrack={schedulePrefetchTrack}
@@ -1399,7 +1504,9 @@ export function App() {
                   setActivePlaylistId(null);
                   setActiveBrowseItem(null);
                 }}
-                onPlayTrack={(track) => void startTrackPlayback(track)}
+                onPlayTrack={(track, contextTracks) =>
+                  void startTrackPlayback(track, { contextQueue: contextTracks })
+                }
                 onPlayMix={handlePlayMix}
                 onSelectQuickItem={(item) => void openPlaylistOrBrowseItem(item, false)}
                 onOpenTrackMenu={(e, track, playlist) =>
@@ -1423,8 +1530,11 @@ export function App() {
               onSeek={handleSeek}
               onOpenFullscreenLyrics={() => setLyricsFullscreenOpen(true)}
               queue={queue}
+              currentQueueIndex={queueIndex}
               activeMenuTrackId={activeMenuTrackId}
-              onSelectTrack={(track) => void startTrackPlayback(track)}
+              onSelectTrack={(track, idx) =>
+                void startTrackPlayback(track, { queueIndex: idx })
+              }
               onClearQueue={handleClearQueue}
               onOpenQueueTrackMenu={(e, track) => openTrackMenu(e, track, null, true)}
             />
@@ -1494,7 +1604,20 @@ export function App() {
           currentPlaylist={contextMenu.playlist}
           inQueueContext={contextMenu.inQueue}
           onClose={() => setContextMenu(null)}
-          onPlayNow={(track) => void startTrackPlayback(track)}
+          onPlayNow={(track) => {
+            if (contextMenu.inQueue) {
+              const idx = queue.findIndex((t) => t.id === track.id);
+              if (idx >= 0) {
+                void startTrackPlayback(queue[idx], { queueIndex: idx });
+                return;
+              }
+            }
+            if (contextMenu.playlist) {
+              void startTrackPlayback(track, { contextQueue: playlistTracks });
+              return;
+            }
+            void startTrackPlayback(track, { contextQueue: [track] });
+          }}
           onPlayNext={handlePlayNext}
           onAddToQueue={handleAddToQueue}
           onToggleLike={handleToggleLike}

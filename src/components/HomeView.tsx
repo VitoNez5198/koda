@@ -20,7 +20,7 @@ interface HomeViewProps {
   activeMenuTrackId: string | null;
   onConnectAccount: () => void;
   onBackToHome: () => void;
-  onPlayTrack: (track: Track) => void;
+  onPlayTrack: (track: Track, contextTracks?: Track[]) => void;
   onPlayMix: (mix?: MixCard) => void;
   onSelectQuickItem: (item: PlaylistItem) => void;
   onOpenTrackMenu: (
@@ -214,7 +214,9 @@ export function HomeView({
                 className="primary-cta"
                 disabled={playlistTracks.length === 0 || playlistLoading}
                 onClick={() => {
-                  if (playlistTracks[0]) onPlayTrack(playlistTracks[0]);
+                  if (playlistTracks[0]) {
+                    onPlayTrack(playlistTracks[0], playlistTracks);
+                  }
                 }}
               >
                 <img src={playIcon} width={15} height={15} alt="" />
@@ -246,7 +248,7 @@ export function HomeView({
                   isActive={track.id === currentTrackId}
                   isMenuOpen={track.id === activeMenuTrackId}
                   playlist={selectedPlaylist}
-                  onPlay={onPlayTrack}
+                  onPlay={(t) => onPlayTrack(t, playlistTracks)}
                   onOpenMenu={onOpenTrackMenu}
                   onPrefetch={onPrefetchTrack}
                   onCancelPrefetch={onCancelPrefetch}
@@ -412,7 +414,7 @@ export function HomeView({
               isActive={track.id === currentTrackId}
               isMenuOpen={track.id === activeMenuTrackId}
               playlist={null}
-              onPlay={onPlayTrack}
+              onPlay={(t) => onPlayTrack(t, tracks)}
               onOpenMenu={onOpenTrackMenu}
               onPrefetch={onPrefetchTrack}
               onCancelPrefetch={onCancelPrefetch}
