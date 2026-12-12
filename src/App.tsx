@@ -118,6 +118,23 @@ function resolveQueueIndex(list: Track[], storedIdx: number, trackId: string): n
   return found >= 0 ? found : 0;
 }
 
+function shuffleTracksKeepingCurrent(
+  list: Track[],
+  currentIdx: number,
+): { tracks: Track[]; nextIndex: number } {
+  if (list.length <= 1) {
+    return { tracks: [...list], nextIndex: 0 };
+  }
+  const safeIdx = currentIdx >= 0 && currentIdx < list.length ? currentIdx : 0;
+  const current = list[safeIdx];
+  const rest = list.filter((_, i) => i !== safeIdx);
+  for (let i = rest.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [rest[i], rest[j]] = [rest[j], rest[i]];
+  }
+  return { tracks: [current, ...rest], nextIndex: 0 };
+}
+
 export function App() {
   const [theme, setTheme] = useState<ThemeSettings>(() => loadTheme());
   const [account, setAccount] = useState<YtmAccount>(GUEST_ACCOUNT);
@@ -224,6 +241,9 @@ export function App() {
   const radioPoolRef = useRef<Track[]>([]);
   const radioLoadingRef = useRef<boolean>(false);
   const contextVersionRef = useRef<number>(0);
+  const unshuffledQueueRef = useRef<Track[] | null>(null);
+  const shuffleRef = useRef<boolean>(shuffle);
+  shuffleRef.current = shuffle;
   const queueRef = useRef<Track[]>(queue);
   queueRef.current = queue;
   const queueLenRef = useRef<number>(queue.length);
@@ -263,6 +283,9 @@ export function App() {
 
       setHomeTracks((prev) => prev.map(patch));
       setQueue((prev) => prev.map(patch));
+      if (unshuffledQueueRef.current) {
+        unshuffledQueueRef.current = unshuffledQueueRef.current.map(patch);
+      }
       setCurrentTrack(patch);
     },
     [],
@@ -491,6 +514,7 @@ export function App() {
           setHomeTracks(INITIAL_TRACKS);
           setQuickAccess(QUICK_ACCESS);
           setMixes(TODAY_MIXES);
+          unshuffledQueueRef.current = null;
           setQueue([]);
           setQueueIndex(0);
           setCurrentTrack(INITIAL_TRACKS[0]);
@@ -585,8 +609,16 @@ export function App() {
           : base.findIndex((t) => t.id === track.id);
         const nextQueue = existingIdx >= 0 ? base : [track, ...base];
         const nextIdx = existingIdx >= 0 ? existingIdx : 0;
-        setQueue(nextQueue);
-        setQueueIndex(nextIdx);
+        if (shuffleRef.current && nextQueue.length > 1) {
+          unshuffledQueueRef.current = [...nextQueue];
+          const shuffled = shuffleTracksKeepingCurrent(nextQueue, nextIdx);
+          setQueue(shuffled.tracks);
+          setQueueIndex(shuffled.nextIndex);
+        } else {
+          unshuffledQueueRef.current = null;
+          setQueue(nextQueue);
+          setQueueIndex(nextIdx);
+        }
         setQueueMode(options.mode ?? "collection");
       } else if (typeof options?.queueIndex === "number") {
         setQueueIndex(Math.max(0, options.queueIndex));
@@ -967,18 +999,53 @@ export function App() {
     setIsPlaying((prev) => !prev);
   }, [currentTrack, getActiveAudio, isPlaying, startTrackPlayback]);
 
+  const handleToggleShuffle = useCallback(() => {
+    if (!shuffle) {
+      setShuffle(true);
+      if (queue.length > 1) {
+        unshuffledQueueRef.current = [...queue];
+        const currentIdx = resolveQueueIndex(queue, queueIndex, currentTrack.id);
+        const { tracks, nextIndex } = shuffleTracksKeepingCurrent(queue, currentIdx);
+        setQueue(tracks);
+        setQueueIndex(nextIndex);
+      }
+      return;
+    }
+
+    setShuffle(false);
+    if (unshuffledQueueRef.current && unshuffledQueueRef.current.length > 0) {
+      const currentMap = new Map<string, Track>();
+      for (const t of queue) {
+        currentMap.set(t.id, t);
+      }
+      const restored: Track[] = [];
+      const seenIds = new Set<string>();
+      for (const orig of unshuffledQueueRef.current) {
+        const latest = currentMap.get(orig.id);
+        if (latest && !seenIds.has(orig.id)) {
+          restored.push(latest);
+          seenIds.add(orig.id);
+        }
+      }
+      for (const t of queue) {
+        if (!seenIds.has(t.id)) {
+          restored.push(t);
+          seenIds.add(t.id);
+        }
+      }
+      const restoredIdx = restored.findIndex((t) => t.id === currentTrack.id);
+      setQueue(restored);
+      setQueueIndex(restoredIdx >= 0 ? restoredIdx : 0);
+    }
+    unshuffledQueueRef.current = null;
+  }, [currentTrack.id, queue, queueIndex, shuffle]);
+
   const handleNext = useCallback(() => {
     if (queue.length === 0) return;
     const currentIdx = resolveQueueIndex(queue, queueIndex, currentTrack.id);
     let nextIdx = -1;
 
-    if (shuffle && queue.length > 1) {
-      let candidate = Math.floor(Math.random() * queue.length);
-      if (candidate === currentIdx) {
-        candidate = (currentIdx + 1) % queue.length;
-      }
-      nextIdx = candidate;
-    } else if (currentIdx + 1 < queue.length) {
+    if (currentIdx + 1 < queue.length) {
       nextIdx = currentIdx + 1;
     } else if (repeat) {
       nextIdx = 0;
@@ -1034,7 +1101,6 @@ export function App() {
     queue,
     queueIndex,
     repeat,
-    shuffle,
     startTrackPlayback,
   ]);
 
@@ -1156,6 +1222,7 @@ export function App() {
     setHomeTracks(INITIAL_TRACKS);
     setQuickAccess(QUICK_ACCESS);
     setMixes(TODAY_MIXES);
+    unshuffledQueueRef.current = null;
     setQueue([]);
     setQueueIndex(0);
     setCurrentTrack(INITIAL_TRACKS[0]);
@@ -1369,6 +1436,7 @@ export function App() {
     contextVersionRef.current += 1;
     radioPoolRef.current = [];
     radioLoadingRef.current = false;
+    unshuffledQueueRef.current = null;
     loadedVideoIdRef.current = null;
     standbyVideoIdRef.current = null;
     for (const audio of [audioARef.current, audioBRef.current]) {
@@ -1963,7 +2031,7 @@ export function App() {
           if (val > 0 && isMuted) setIsMuted(false);
         }}
         onToggleMute={() => setIsMuted((prev) => !prev)}
-        onToggleShuffle={() => setShuffle((prev) => !prev)}
+        onToggleShuffle={handleToggleShuffle}
         onToggleRepeat={() => setRepeat((prev) => !prev)}
         onToggleLike={() => handleToggleLike(currentTrack)}
         onToggleExpandedPlayer={() => setExpandedPlayerOpen((prev) => !prev)}
