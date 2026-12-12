@@ -30,7 +30,7 @@ interface ExpandedPlayerViewProps {
   onResetOffset: () => void;
   onOpenFullscreenLyrics: () => void;
   onSelectQueueTrack: (track: Track, queueIdx: number) => void;
-  onSelectPlaylistTrack: (track: Track, contextTracks: Track[]) => void;
+  onSelectPlaylistTrack: (track: Track, contextTracks: Track[], index?: number) => void;
   onSelectPlaylist: (item: PlaylistItem) => void;
   onClearQueue: () => void;
   onOpenTrackMenu: (
@@ -127,7 +127,7 @@ export function ExpandedPlayerView({
           if (inQueue) {
             onSelectQueueTrack(track, idx);
           } else {
-            onSelectPlaylistTrack(track, items);
+            onSelectPlaylistTrack(track, items, idx);
           }
         };
         return (

@@ -17,8 +17,9 @@ interface SearchViewProps {
   error: string | null;
   currentTrackId: string;
   activeMenuTrackId: string | null;
-  onPlayTrack: (track: Track, contextTracks?: Track[]) => void;
+  onPlayTrack: (track: Track, contextTracks?: Track[], index?: number) => void;
   onOpenBrowseItem: (item: PlaylistItem) => void;
+  onPlayBrowseItem: (item: PlaylistItem) => void;
   onOpenTrackMenu: (event: React.MouseEvent, track: Track) => void;
   onPrefetchTrack?: (track: Track) => void;
   onCancelPrefetch?: () => void;
@@ -43,6 +44,7 @@ export function SearchView({
   activeMenuTrackId,
   onPlayTrack,
   onOpenBrowseItem,
+  onPlayBrowseItem,
   onOpenTrackMenu,
   onPrefetchTrack,
   onCancelPrefetch,
@@ -54,6 +56,19 @@ export function SearchView({
   const top = results?.topResult ?? null;
 
   const handlePlayTop = () => {
+    if (top?.browseId && top.kind !== "Canción") {
+      onPlayBrowseItem({
+        id: top.browseId,
+        browseId: top.browseId,
+        title: top.title,
+        subtitle: top.subtitle,
+        category: top.kind === "Álbum" ? "album" : "playlist",
+        coverGradient: "linear-gradient(135deg, #2b1e4a 0%, #ff4c84 100%)",
+        thumbnailUrl: top.thumbnailUrl ?? undefined,
+        trackIds: [],
+      });
+      return;
+    }
     if (top?.videoId) {
       const topTrack: Track = {
         id: top.videoId,
@@ -67,30 +82,18 @@ export function SearchView({
         playlistName: "Búsqueda",
         lyrics: [{ timeSec: 0, text: `${top.title} — ${top.subtitle}` }],
       };
-      onPlayTrack(topTrack, [topTrack]);
+      const tail = songs.filter((s) => s.id !== topTrack.id);
+      onPlayTrack(topTrack, [topTrack, ...tail], 0);
       return;
     }
     if (songs[0]) {
-      onPlayTrack(songs[0], [songs[0]]);
-      return;
-    }
-    if (top?.browseId) {
-      onOpenBrowseItem({
-        id: top.browseId,
-        browseId: top.browseId,
-        title: top.title,
-        subtitle: top.subtitle,
-        category: top.kind === "Álbum" ? "album" : "playlist",
-        coverGradient: "linear-gradient(135deg, #2b1e4a 0%, #ff4c84 100%)",
-        thumbnailUrl: top.thumbnailUrl ?? undefined,
-        trackIds: [],
-      });
+      onPlayTrack(songs[0], songs, 0);
     }
   };
 
   const renderTrackList = (items: Track[]) => (
     <div className="search-songs-card">
-      {items.map((track) => {
+      {items.map((track, idx) => {
         const isActive = track.id === currentTrackId;
         const isMenuOpen = track.id === activeMenuTrackId;
         return (
@@ -101,14 +104,14 @@ export function SearchView({
             className={`track-row ${isActive ? "track-row--active" : ""} ${
               isMenuOpen ? "track-row--menu-open" : ""
             }`}
-            onClick={() => onPlayTrack(track, [track])}
+            onClick={() => onPlayTrack(track, items, idx)}
             onMouseDown={() => onPrefetchTrack?.(track)}
             onMouseEnter={() => onPrefetchTrack?.(track)}
             onMouseLeave={() => onCancelPrefetch?.()}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
-                onPlayTrack(track, [track]);
+                onPlayTrack(track, items, idx);
               }
             }}
             onContextMenu={(e) => {

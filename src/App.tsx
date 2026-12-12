@@ -476,7 +476,14 @@ export function App() {
 
       if (options?.contextQueue) {
         const base = options.contextQueue.length > 0 ? options.contextQueue : [track];
-        const existingIdx = base.findIndex((t) => t.id === track.id);
+        const hasGivenIdx =
+          typeof options.queueIndex === "number" &&
+          options.queueIndex >= 0 &&
+          options.queueIndex < base.length &&
+          base[options.queueIndex]?.id === track.id;
+        const existingIdx = hasGivenIdx
+          ? options.queueIndex!
+          : base.findIndex((t) => t.id === track.id);
         const nextQueue = existingIdx >= 0 ? base : [track, ...base];
         const nextIdx = existingIdx >= 0 ? existingIdx : 0;
         setQueue(nextQueue);
@@ -513,6 +520,7 @@ export function App() {
           standbyAudio.src &&
           standbyAudio.readyState >= 2
         ) {
+          const prevSlot = activeSlotRef.current;
           if (currentActive) {
             currentActive.pause();
           }
@@ -535,12 +543,15 @@ export function App() {
             if (playRequestIdRef.current === reqId) {
               setIsPlaying(true);
             }
+            return;
           } catch {
-            if (playRequestIdRef.current === reqId) {
-              setIsPlaying(false);
-            }
+            if (playRequestIdRef.current !== reqId) return;
+            activeSlotRef.current = prevSlot;
+            loadedVideoIdRef.current = null;
+            standbyAudio.removeAttribute("src");
+            standbyAudio.load();
+            streamCacheRef.current.delete(track.videoId);
           }
-          return;
         }
 
         const cached = streamCacheRef.current.get(track.videoId);
@@ -560,13 +571,15 @@ export function App() {
               if (playRequestIdRef.current === reqId) {
                 setIsPlaying(true);
               }
+              return;
             } catch {
-              if (playRequestIdRef.current === reqId) {
-                setIsPlaying(false);
-              }
+              if (playRequestIdRef.current !== reqId) return;
+              loadedVideoIdRef.current = null;
+              streamCacheRef.current.delete(track.videoId);
             }
+          } else {
+            return;
           }
-          return;
         }
       }
 
@@ -966,12 +979,27 @@ export function App() {
       setActiveBrowseItem(item);
     }
 
-    if (!item.browseId) return;
+    if (!item.browseId) {
+      if (autoPlay) {
+        const ids = item.pinnedLikes ? likedIds : item.trackIds;
+        const pool = [...homeTracks, ...queue];
+        const localTracks = ids
+          .map((id) => pool.find((t) => t.id === id))
+          .filter((t): t is Track => Boolean(t));
+        if (localTracks[0]) {
+          void startTrackPlayback(localTracks[0], {
+            contextQueue: localTracks,
+            queueIndex: 0,
+          });
+        }
+      }
+      return;
+    }
 
     const cached = ytmTracksByBrowseId[item.browseId];
     if (cached) {
       if (autoPlay && cached[0]) {
-        void startTrackPlayback(cached[0], { contextQueue: cached });
+        void startTrackPlayback(cached[0], { contextQueue: cached, queueIndex: 0 });
       } else {
         cached.slice(0, 4).forEach((t) => void prefetchTrackStream(t, false));
       }
@@ -987,7 +1015,7 @@ export function App() {
         [item.browseId!]: tracks,
       }));
       if (autoPlay && tracks[0]) {
-        void startTrackPlayback(tracks[0], { contextQueue: tracks });
+        void startTrackPlayback(tracks[0], { contextQueue: tracks, queueIndex: 0 });
       } else {
         tracks.slice(0, 4).forEach((t) => void prefetchTrackStream(t, false));
       }
@@ -1458,8 +1486,11 @@ export function App() {
             onSelectQueueTrack={(track, idx) =>
               void startTrackPlayback(track, { queueIndex: idx })
             }
-            onSelectPlaylistTrack={(track, contextTracks) =>
-              void startTrackPlayback(track, { contextQueue: contextTracks })
+            onSelectPlaylistTrack={(track, contextTracks, idx) =>
+              void startTrackPlayback(track, {
+                contextQueue: contextTracks,
+                queueIndex: idx,
+              })
             }
             onSelectPlaylist={(item) => void openPlaylistOrBrowseItem(item, false)}
             onClearQueue={handleClearQueue}
@@ -1477,12 +1508,14 @@ export function App() {
                 error={searchError}
                 currentTrackId={currentTrack.id}
                 activeMenuTrackId={activeMenuTrackId}
-                onPlayTrack={(track, contextTracks) =>
+                onPlayTrack={(track, contextTracks, idx) =>
                   void startTrackPlayback(track, {
                     contextQueue: contextTracks ?? [track],
+                    queueIndex: idx,
                   })
                 }
                 onOpenBrowseItem={(item) => void openPlaylistOrBrowseItem(item, false)}
+                onPlayBrowseItem={(item) => void openPlaylistOrBrowseItem(item, true)}
                 onOpenTrackMenu={(e, track) => openTrackMenu(e, track, null, false)}
                 onPrefetchTrack={schedulePrefetchTrack}
                 onCancelPrefetch={cancelPrefetchTrack}
@@ -1504,8 +1537,11 @@ export function App() {
                   setActivePlaylistId(null);
                   setActiveBrowseItem(null);
                 }}
-                onPlayTrack={(track, contextTracks) =>
-                  void startTrackPlayback(track, { contextQueue: contextTracks })
+                onPlayTrack={(track, contextTracks, idx) =>
+                  void startTrackPlayback(track, {
+                    contextQueue: contextTracks,
+                    queueIndex: idx,
+                  })
                 }
                 onPlayMix={handlePlayMix}
                 onSelectQuickItem={(item) => void openPlaylistOrBrowseItem(item, false)}
