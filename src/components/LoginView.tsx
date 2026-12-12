@@ -1,7 +1,10 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { CSSProperties, useEffect, useState } from "react";
+import abbeyRoadImg from "../assets/albums/abbey-road.jpg";
 import afterHoursImg from "../assets/albums/after-hours.jpg";
 import atadoATuAmorImg from "../assets/albums/atado-a-tu-amor.jpg";
+import californicationImg from "../assets/albums/californication.jpg";
+import discoveryImg from "../assets/albums/discovery.jpg";
 import dtmfImg from "../assets/albums/dtmf.jpg";
 import formulaOfLoveImg from "../assets/albums/formula-of-love.jpg";
 import fromZeroImg from "../assets/albums/from-zero.jpg";
@@ -12,6 +15,7 @@ import laTrenzaImg from "../assets/albums/la-trenza.jpg";
 import losExtraterrestresImg from "../assets/albums/los-extraterrestres.jpg";
 import mapOfTheSoul7Img from "../assets/albums/map-of-the-soul-7.jpg";
 import sourImg from "../assets/albums/sour.jpg";
+import thrillerImg from "../assets/albums/thriller.jpg";
 import unVeranoSinTiImg from "../assets/albums/un-verano-sin-ti.jpg";
 import soniqMarkIcon from "../assets/icons/soniq-mark.svg";
 import {
@@ -34,10 +38,19 @@ interface CollageAlbum {
   width: string;
   rot: number;
   zIndex: number;
-  hasVinyl?: boolean;
 }
 
 const COLLAGE_ALBUMS: CollageAlbum[] = [
+  {
+    id: "thriller",
+    title: "Thriller — Michael Jackson",
+    cover: thrillerImg,
+    left: "47%",
+    top: "17%",
+    width: "15.5%",
+    rot: -13,
+    zIndex: 2,
+  },
   {
     id: "hybrid-theory",
     title: "Hybrid Theory — Linkin Park",
@@ -107,7 +120,6 @@ const COLLAGE_ALBUMS: CollageAlbum[] = [
     width: "18%",
     rot: 22,
     zIndex: 6,
-    hasVinyl: true,
   },
   {
     id: "atado-a-tu-amor",
@@ -120,6 +132,16 @@ const COLLAGE_ALBUMS: CollageAlbum[] = [
     zIndex: 4,
   },
   {
+    id: "discovery",
+    title: "Discovery — Daft Punk",
+    cover: discoveryImg,
+    left: "62%",
+    top: "58%",
+    width: "16%",
+    rot: -5,
+    zIndex: 6,
+  },
+  {
     id: "after-hours",
     title: "After Hours — The Weeknd",
     cover: afterHoursImg,
@@ -128,7 +150,16 @@ const COLLAGE_ALBUMS: CollageAlbum[] = [
     width: "16.5%",
     rot: 5,
     zIndex: 8,
-    hasVinyl: true,
+  },
+  {
+    id: "abbey-road",
+    title: "Abbey Road — The Beatles",
+    cover: abbeyRoadImg,
+    left: "86%",
+    top: "61%",
+    width: "16.5%",
+    rot: 11,
+    zIndex: 7,
   },
   {
     id: "from-zero",
@@ -139,7 +170,16 @@ const COLLAGE_ALBUMS: CollageAlbum[] = [
     width: "16%",
     rot: -12,
     zIndex: 6,
-    hasVinyl: true,
+  },
+  {
+    id: "californication",
+    title: "Californication — Red Hot Chili Peppers",
+    cover: californicationImg,
+    left: "48%",
+    top: "76%",
+    width: "15.5%",
+    rot: 7,
+    zIndex: 7,
   },
   {
     id: "sour",
@@ -170,7 +210,6 @@ const COLLAGE_ALBUMS: CollageAlbum[] = [
     width: "16.5%",
     rot: -5,
     zIndex: 11,
-    hasVinyl: true,
   },
 ];
 
@@ -302,7 +341,6 @@ export function LoginView({
 
           return (
             <div key={album.id} className="album-sleeve" style={style}>
-              {album.hasVinyl && <div className="album-vinyl" />}
               <div className="album-sleeve__cover">
                 <img
                   src={album.cover}

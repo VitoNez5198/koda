@@ -2632,7 +2632,6 @@ input:focus-visible {
   .album-sleeve,
   .album-sleeve__cover,
   .album-sleeve__cover::after,
-  .album-vinyl,
   .google-login-btn,
   .lg-switch,
   .lg-switch__thumb {
@@ -2744,32 +2743,6 @@ input:focus-visible {
   height: 100%;
   object-fit: cover;
   display: block;
-}
-
-.album-vinyl {
-  position: absolute;
-  top: 4%;
-  right: -26%;
-  width: 92%;
-  height: 92%;
-  border-radius: 9999px;
-  z-index: 1;
-  background:
-    radial-gradient(circle at center, #0e1015 0%, #0e1015 10%, #e5a93c 11%, #b85d2e 29%, transparent 30%),
-    repeating-radial-gradient(
-      circle at center,
-      rgba(255, 255, 255, 0.05) 0px,
-      rgba(255, 255, 255, 0.05) 1px,
-      rgba(12, 14, 18, 0.96) 2px,
-      rgba(18, 20, 26, 0.98) 4px
-    );
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.72), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
-  pointer-events: none;
-}
-
-.album-sleeve:hover .album-vinyl {
-  transform: translateX(14%) rotate(22deg);
 }
 
 .login-content {
