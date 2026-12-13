@@ -30,7 +30,7 @@ pub struct StreamCache {
 
 #[derive(Default)]
 pub struct LyricsCache {
-    entries: Mutex<HashMap<String, YtmLyricsResult>>,
+    entries: Mutex<HashMap<(String, u64), YtmLyricsResult>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2096,8 +2096,48 @@ fn parse_lrc_timestamp(tag: &str) -> Option<f64> {
     Some((mins * 60.0) + secs)
 }
 
+struct LrcQuality {
+    burst_count: usize,
+    max_burst_run: usize,
+    max_gap_sec: f64,
+    is_corrupted: bool,
+}
+
+fn strip_inline_lrc_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        if let Some(close) = after_open.find('>') {
+            let inside = &after_open[..close];
+            if parse_lrc_timestamp(inside).is_some() {
+                rest = &after_open[close + 1..];
+                continue;
+            }
+        }
+        out.push('<');
+        rest = after_open;
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn parse_lrc_offset_tag(tag: &str) -> Option<f64> {
+    let lower = tag.trim().to_ascii_lowercase();
+    let val_str = lower.strip_prefix("offset:")?.trim();
+    let ms: f64 = val_str.parse().ok()?;
+    if ms.is_finite() {
+        Some(ms / 1000.0)
+    } else {
+        None
+    }
+}
+
 fn parse_lrc(lrc: &str) -> Vec<YtmLyricLine> {
-    let mut lines = Vec::new();
+    let mut offset_sec = 0.0f64;
+    let mut raw_lines: Vec<(f64, String)> = Vec::new();
+
     for raw_line in lrc.lines() {
         let mut rest = raw_line.trim();
         let mut timestamps = Vec::new();
@@ -2105,7 +2145,9 @@ fn parse_lrc(lrc: &str) -> Vec<YtmLyricLine> {
         while rest.starts_with('[') {
             if let Some(end) = rest.find(']') {
                 let tag = &rest[1..end];
-                if let Some(ts) = parse_lrc_timestamp(tag) {
+                if let Some(offset) = parse_lrc_offset_tag(tag) {
+                    offset_sec += offset;
+                } else if let Some(ts) = parse_lrc_timestamp(tag) {
                     timestamps.push(ts);
                 }
                 rest = rest[end + 1..].trim();
@@ -2118,30 +2160,97 @@ fn parse_lrc(lrc: &str) -> Vec<YtmLyricLine> {
             continue;
         }
 
+        let cleaned = strip_inline_lrc_tags(rest);
+        if cleaned.is_empty() {
+            continue;
+        }
+
         for ts in timestamps {
-            lines.push(YtmLyricLine {
-                time_sec: ts,
-                text: rest.to_string(),
-            });
+            raw_lines.push((ts, cleaned.clone()));
         }
     }
+
+    let mut lines: Vec<YtmLyricLine> = raw_lines
+        .into_iter()
+        .map(|(ts, text)| YtmLyricLine {
+            time_sec: (ts + offset_sec).max(0.0),
+            text,
+        })
+        .collect();
 
     lines.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
     lines
 }
 
-fn parse_lrclib_entry(item: &Value) -> Option<YtmLyricsResult> {
-    if let Some(synced_str) = item.get("syncedLyrics").and_then(|v| v.as_str()) {
-        let lines = parse_lrc(synced_str);
-        if !lines.is_empty() {
-            return Some(YtmLyricsResult {
-                synced: true,
-                source: "Letras sincronizadas · LRCLIB".to_string(),
-                lines,
-            });
+fn analyze_lrc_quality(lines: &[YtmLyricLine]) -> LrcQuality {
+    let mut burst_count = 0usize;
+    let mut current_run = 0usize;
+    let mut max_burst_run = 0usize;
+    let mut max_gap_sec = 0.0f64;
+    let mut last_big_gap_idx: Option<usize> = None;
+    let mut gap_burst_pairs = false;
+
+    for idx in 1..lines.len() {
+        let delta = lines[idx].time_sec - lines[idx - 1].time_sec;
+        if delta > max_gap_sec {
+            max_gap_sec = delta;
+        }
+        if delta >= 25.0 {
+            last_big_gap_idx = Some(idx);
+        }
+        if delta < 0.45 {
+            burst_count += 1;
+        }
+        if delta < 0.55 {
+            current_run += 1;
+            if current_run > max_burst_run {
+                max_burst_run = current_run;
+            }
+            if let Some(gap_idx) = last_big_gap_idx {
+                if idx.saturating_sub(gap_idx) <= 3 {
+                    gap_burst_pairs = true;
+                }
+            }
+        } else {
+            current_run = 0;
         }
     }
 
+    let pairs = lines.len().saturating_sub(1).max(1) as f64;
+    let burst_ratio = burst_count as f64 / pairs;
+    let is_corrupted = lines.len() >= 8
+        && (burst_ratio >= 0.20
+            || max_burst_run >= 4
+            || (max_gap_sec >= 35.0 && burst_count >= 5)
+            || (gap_burst_pairs && burst_count >= 4));
+
+    LrcQuality {
+        burst_count,
+        max_burst_run,
+        max_gap_sec,
+        is_corrupted,
+    }
+}
+
+fn parse_lrclib_synced(item: &Value) -> Option<(YtmLyricsResult, LrcQuality)> {
+    let synced_str = item.get("syncedLyrics").and_then(|v| v.as_str())?;
+    let lines = parse_lrc(synced_str);
+    if lines.is_empty() {
+        return None;
+    }
+    let quality = analyze_lrc_quality(&lines);
+    let _ = quality.max_gap_sec;
+    Some((
+        YtmLyricsResult {
+            synced: true,
+            source: "Letras sincronizadas · LRCLIB".to_string(),
+            lines,
+        },
+        quality,
+    ))
+}
+
+fn parse_lrclib_plain(item: &Value) -> Option<YtmLyricsResult> {
     if let Some(plain_str) = item.get("plainLyrics").and_then(|v| v.as_str()) {
         let lines: Vec<YtmLyricLine> = plain_str
             .lines()
@@ -2161,22 +2270,67 @@ fn parse_lrclib_entry(item: &Value) -> Option<YtmLyricsResult> {
         }
     }
 
+    if let Some(synced_str) = item.get("syncedLyrics").and_then(|v| v.as_str()) {
+        let parsed = parse_lrc(synced_str);
+        if !parsed.is_empty() {
+            let lines = parsed
+                .into_iter()
+                .map(|l| YtmLyricLine {
+                    time_sec: 0.0,
+                    text: l.text,
+                })
+                .collect();
+            return Some(YtmLyricsResult {
+                synced: false,
+                source: "Letra · LRCLIB".to_string(),
+                lines,
+            });
+        }
+    }
+
     None
 }
 
-async fn fetch_lrclib_lyrics(title: &str, artist: &str, duration_sec: Option<u64>) -> Option<YtmLyricsResult> {
+fn extract_primary_artist(artist: &str) -> String {
+    let mut head = artist.split([',', '&']).next().unwrap_or(artist).trim();
+    let lower = head.to_ascii_lowercase();
+    for sep in [" feat. ", " ft. ", " y "] {
+        if let Some(pos) = lower.find(sep) {
+            head = head[..pos].trim();
+            break;
+        }
+    }
+    head.to_string()
+}
+
+async fn fetch_lrclib_lyrics(
+    title: &str,
+    artist: &str,
+    duration_sec: Option<u64>,
+) -> Option<YtmLyricsResult> {
     let client = shared_client();
 
-    let primary_artist = artist.split([',', '&']).next().unwrap_or(artist).trim();
+    let primary_artist = extract_primary_artist(artist);
     let cleaned_title = clean_track_title(title);
+    let trimmed_title = title.trim();
+    let trimmed_artist = artist.trim();
 
-    for candidate_title in [title.trim(), cleaned_title.as_str()] {
-        if candidate_title.is_empty() {
-            continue;
+    let mut plain_fallback: Option<YtmLyricsResult> = None;
+    let mut get_attempts: Vec<(&str, &str)> = Vec::new();
+    for pair in [
+        (trimmed_title, trimmed_artist),
+        (trimmed_title, primary_artist.as_str()),
+        (cleaned_title.as_str(), primary_artist.as_str()),
+    ] {
+        if !pair.0.is_empty() && !pair.1.is_empty() && !get_attempts.contains(&pair) {
+            get_attempts.push(pair);
         }
+    }
+
+    for (candidate_title, candidate_artist) in get_attempts {
         let mut params = vec![
             ("track_name", candidate_title.to_string()),
-            ("artist_name", primary_artist.to_string()),
+            ("artist_name", candidate_artist.to_string()),
         ];
         if let Some(dur) = duration_sec {
             if dur > 0 {
@@ -2188,8 +2342,15 @@ async fn fetch_lrclib_lyrics(title: &str, artist: &str, duration_sec: Option<u64
             if let Ok(resp) = client.get(url).send().await {
                 if resp.status().is_success() {
                     if let Ok(val) = resp.json::<Value>().await {
-                        if let Some(parsed) = parse_lrclib_entry(&val) {
-                            return Some(parsed);
+                        if let Some((res, quality)) = parse_lrclib_synced(&val) {
+                            if !quality.is_corrupted && quality.burst_count <= 2 {
+                                return Some(res);
+                            }
+                            if plain_fallback.is_none() {
+                                plain_fallback = parse_lrclib_plain(&val);
+                            }
+                        } else if plain_fallback.is_none() {
+                            plain_fallback = parse_lrclib_plain(&val);
                         }
                     }
                 }
@@ -2197,47 +2358,104 @@ async fn fetch_lrclib_lyrics(title: &str, artist: &str, duration_sec: Option<u64
         }
     }
 
-    let search_q = format!("{cleaned_title} {primary_artist}");
-    if let Ok(url) = Url::parse_with_params("https://lrclib.net/api/search", &[("q", search_q.trim())]) {
-        if let Ok(resp) = client.get(url).send().await {
-            if resp.status().is_success() {
-                if let Ok(Value::Array(items)) = resp.json::<Value>().await {
-                    let target_dur = duration_sec.unwrap_or(0) as i64;
-                    let mut synced_candidates: Vec<(i64, &Value)> = items
-                        .iter()
-                        .filter(|item| {
-                            item.get("syncedLyrics")
-                                .and_then(|v| v.as_str())
-                                .is_some_and(|s| !s.trim().is_empty())
-                        })
-                        .map(|item| {
+    let want_remix = trimmed_title.to_ascii_lowercase().contains("remix");
+    let target_dur = duration_sec.unwrap_or(0) as i64;
+    let target_title_key = normalize_title_key(trimmed_title);
+
+    let mut search_queries: Vec<String> = Vec::new();
+    if want_remix && trimmed_title != cleaned_title.as_str() {
+        search_queries.push(format!("{trimmed_title} {primary_artist}").trim().to_string());
+    }
+    let default_query = format!("{cleaned_title} {primary_artist}").trim().to_string();
+    if !default_query.is_empty() && !search_queries.contains(&default_query) {
+        search_queries.push(default_query);
+    }
+
+    for search_q in search_queries {
+        if let Ok(url) = Url::parse_with_params("https://lrclib.net/api/search", &[("q", search_q.as_str())]) {
+            if let Ok(resp) = client.get(url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(Value::Array(items)) = resp.json::<Value>().await {
+                        let mut best_synced: Option<(i64, YtmLyricsResult)> = None;
+
+                        for item in &items {
                             let item_dur = item
                                 .get("duration")
                                 .and_then(|d| d.as_f64())
                                 .map(|d| d.round() as i64)
                                 .unwrap_or(target_dur);
-                            let diff = if target_dur > 0 {
+                            let dur_diff = if target_dur > 0 {
                                 (item_dur - target_dur).abs()
                             } else {
                                 0
                             };
-                            (diff, item)
-                        })
-                        .collect();
+                            if target_dur > 0 && dur_diff > 15 {
+                                continue;
+                            }
 
-                    synced_candidates.sort_by_key(|(diff, _)| *diff);
+                            let Some((res, quality)) = parse_lrclib_synced(item) else {
+                                continue;
+                            };
+                            if quality.is_corrupted {
+                                continue;
+                            }
 
-                    if let Some((best_diff, best_item)) = synced_candidates.first() {
-                        if target_dur == 0 || *best_diff <= 15 {
-                            if let Some(parsed) = parse_lrclib_entry(best_item) {
-                                return Some(parsed);
+                            let track_name = item
+                                .get("trackName")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let item_remix = track_name.to_ascii_lowercase().contains("remix");
+                            let remix_mismatch = want_remix != item_remix;
+
+                            let item_title_key = normalize_title_key(track_name);
+                            let title_mismatch = !target_title_key.is_empty()
+                                && !item_title_key.is_empty()
+                                && !item_title_key.contains(&target_title_key)
+                                && !target_title_key.contains(&item_title_key);
+
+                            let penalty = (dur_diff * 3)
+                                + (quality.burst_count as i64 * 12)
+                                + (quality.max_burst_run as i64 * 6)
+                                + if remix_mismatch { 40 } else { 0 }
+                                + if title_mismatch { 50 } else { 0 }
+                                - ((res.lines.len().min(120) as i64) / 8);
+
+                            let should_take = match &best_synced {
+                                Some((best_pen, _)) => penalty < *best_pen,
+                                None => true,
+                            };
+                            if should_take {
+                                best_synced = Some((penalty, res));
                             }
                         }
-                    }
 
-                    for item in &items {
-                        if let Some(parsed) = parse_lrclib_entry(item) {
-                            return Some(parsed);
+                        if let Some((_, best_res)) = best_synced {
+                            return Some(best_res);
+                        }
+
+                        if plain_fallback.is_none() {
+                            for item in &items {
+                                let item_dur = item
+                                    .get("duration")
+                                    .and_then(|d| d.as_f64())
+                                    .map(|d| d.round() as i64)
+                                    .unwrap_or(target_dur);
+                                if target_dur > 0 && (item_dur - target_dur).abs() > 20 {
+                                    continue;
+                                }
+                                if let Some(plain) = parse_lrclib_plain(item) {
+                                    plain_fallback = Some(plain);
+                                    break;
+                                }
+                            }
+                            if plain_fallback.is_none() {
+                                for item in &items {
+                                    if let Some(plain) = parse_lrclib_plain(item) {
+                                        plain_fallback = Some(plain);
+                                        break;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2245,7 +2463,7 @@ async fn fetch_lrclib_lyrics(title: &str, artist: &str, duration_sec: Option<u64
         }
     }
 
-    None
+    plain_fallback
 }
 
 fn find_lyrics_browse_id(val: &Value) -> Option<String> {
@@ -2319,8 +2537,9 @@ pub async fn get_lyrics(
     artist: String,
     duration_sec: Option<u64>,
 ) -> Result<YtmLyricsResult, String> {
+    let cache_key = (video_id.clone(), duration_sec.unwrap_or(0));
     if let Ok(guard) = state.entries.lock() {
-        if let Some(cached) = guard.get(&video_id) {
+        if let Some(cached) = guard.get(&cache_key) {
             return Ok(cached.clone());
         }
     }
@@ -2337,7 +2556,7 @@ pub async fn get_lyrics(
     };
 
     if let Ok(mut guard) = state.entries.lock() {
-        guard.insert(video_id, result.clone());
+        guard.insert(cache_key, result.clone());
     }
 
     Ok(result)
@@ -2642,5 +2861,45 @@ mod tests {
         for t in &mix {
             assert!(seen_titles.insert(normalize_title_key(&t.title)));
         }
+    }
+
+    #[test]
+    fn detects_corrupted_freeze_and_burst_lrc() {
+        let broken_lrc = "\
+[00:11.14] Linea uno
+[00:14.20] Linea dos
+[00:18.50] Linea tres
+[00:22.10] Linea cuatro
+[01:06.27] Ultima antes del corte
+[02:26.28] Despues del salto de 80s
+[02:26.55] Muy rapido uno
+[02:26.82] Muy rapido dos
+[02:27.10] Muy rapido tres
+[02:27.35] Muy rapido cuatro
+[02:27.60] Muy rapido cinco";
+        let broken_lines = parse_lrc(broken_lrc);
+        assert!(analyze_lrc_quality(&broken_lines).is_corrupted);
+
+        let clean_lrc = "\
+[00:10.00] Linea uno
+[00:14.20] Linea dos
+[00:18.40] Linea tres
+[00:22.10] Linea cuatro
+[00:26.80] Linea cinco
+[00:31.00] Linea seis
+[00:35.50] Linea siete
+[00:39.90] Linea ocho
+[00:44.10] Linea nueve";
+        let clean_lines = parse_lrc(clean_lrc);
+        assert!(!analyze_lrc_quality(&clean_lines).is_corrupted);
+    }
+
+    #[test]
+    fn parse_lrc_strips_inline_word_timestamps_and_applies_offset() {
+        let raw = "[offset:500]\n[00:10.00] <00:10.10> Hola <00:10.50> mundo";
+        let lines = parse_lrc(raw);
+        assert_eq!(lines.len(), 1);
+        assert!((lines[0].time_sec - 10.5).abs() < 1e-6);
+        assert_eq!(lines[0].text, "Hola mundo");
     }
 }

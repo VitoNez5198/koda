@@ -1746,7 +1746,7 @@ export function App() {
       }}
       onTimeUpdate={(e) => {
         if (activeSlotRef.current !== slot) return;
-        setCurrentTimeSec(Math.round(e.currentTarget.currentTime * 10) / 10);
+        setCurrentTimeSec(Math.round(e.currentTarget.currentTime * 20) / 20);
       }}
       onPlay={() => {
         if (activeSlotRef.current !== slot) return;
