@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import playIcon from "../assets/icons/play.svg";
 import {
   MixCard,
@@ -6,11 +7,14 @@ import {
   formatPlaylistSubtitle,
   formatTime,
 } from "../data/mockLibrary";
+import { HomeShelf, HomeShelfItem } from "../services/ytmusic";
 
 interface HomeViewProps {
   tracks: Track[];
   quickAccess: PlaylistItem[];
   mixes: MixCard[];
+  shelves: HomeShelf[];
+  expandedShelf: HomeShelf | null;
   currentTrackId: string;
   selectedPlaylist: PlaylistItem | null;
   playlistTracks: Track[];
@@ -20,8 +24,11 @@ interface HomeViewProps {
   activeMenuTrackId: string | null;
   onConnectAccount: () => void;
   onBackToHome: () => void;
+  onOpenShelf: (shelf: HomeShelf | null) => void;
   onPlayTrack: (track: Track, contextTracks?: Track[], index?: number) => void;
   onPlayMix: (mix?: MixCard) => void;
+  onOpenBrowseItem: (item: PlaylistItem) => void;
+  onPlayShelfTracks: (tracks: Track[]) => void;
   onSelectQuickItem: (item: PlaylistItem) => void;
   onOpenTrackMenu: (
     event: React.MouseEvent,
@@ -38,6 +45,8 @@ function TrackListRow({
   isActive,
   isMenuOpen,
   playlist,
+  thumbFailed,
+  onThumbError,
   onPlay,
   onOpenMenu,
   onPrefetch,
@@ -48,6 +57,8 @@ function TrackListRow({
   isActive: boolean;
   isMenuOpen: boolean;
   playlist: PlaylistItem | null;
+  thumbFailed: boolean;
+  onThumbError: () => void;
   onPlay: (track: Track) => void;
   onOpenMenu: (
     event: React.MouseEvent,
@@ -88,13 +99,18 @@ function TrackListRow({
           className="track-row__thumb"
           style={{ background: track.coverGradient }}
         >
-          {track.thumbnailUrl && (
+          {track.thumbnailUrl && !thumbFailed ? (
             <img
               src={track.thumbnailUrl}
               alt=""
               className="cover-img"
               referrerPolicy="no-referrer"
+              onError={onThumbError}
             />
+          ) : (
+            <span className="material-symbol shelf-thumb-fallback" style={{ fontSize: 18 }}>
+              music_note
+            </span>
           )}
         </div>
         <div className="track-row__info">
@@ -134,10 +150,377 @@ function TrackListRow({
   );
 }
 
+function ShelfCardButton({
+  item,
+  inGrid = false,
+  currentTrackId,
+  failedThumbs,
+  onMarkThumbFailed,
+  onOpenBrowseItem,
+  onPlayTrack,
+  onOpenTrackMenu,
+  onPrefetchTrack,
+  onCancelPrefetch,
+}: {
+  item: HomeShelfItem;
+  inGrid?: boolean;
+  currentTrackId: string;
+  failedThumbs: Record<string, boolean>;
+  onMarkThumbFailed: (key: string) => void;
+  onOpenBrowseItem: (card: PlaylistItem) => void;
+  onPlayTrack: (track: Track, contextTracks?: Track[], index?: number) => void;
+  onOpenTrackMenu: (
+    event: React.MouseEvent,
+    track: Track,
+    playlist: PlaylistItem | null,
+  ) => void;
+  onPrefetchTrack?: (track: Track) => void;
+  onCancelPrefetch?: () => void;
+}) {
+  if (item.kind === "track" && item.track) {
+    const track = item.track;
+    const thumbKey = `shelf-t:${track.id}:${track.thumbnailUrl ?? ""}`;
+    const showImg = Boolean(track.thumbnailUrl && !failedThumbs[thumbKey]);
+    const isCurrent = track.id === currentTrackId;
+
+    return (
+      <button
+        type="button"
+        className={`shelf-card ${inGrid ? "shelf-card--grid" : ""} ${
+          isCurrent ? "shelf-card--active" : ""
+        }`}
+        onClick={() => onPlayTrack(track, [track], 0)}
+        onMouseEnter={() => onPrefetchTrack?.(track)}
+        onMouseLeave={() => onCancelPrefetch?.()}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onOpenTrackMenu(e, track, null);
+        }}
+      >
+        <div className="shelf-card__cover" style={{ background: track.coverGradient }}>
+          {showImg ? (
+            <img
+              src={track.thumbnailUrl}
+              alt=""
+              className="cover-img"
+              referrerPolicy="no-referrer"
+              onError={() => onMarkThumbFailed(thumbKey)}
+            />
+          ) : (
+            <span className="material-symbol shelf-thumb-fallback" style={{ fontSize: 32 }}>
+              music_note
+            </span>
+          )}
+          <span className="shelf-card__play-pill" aria-hidden="true">
+            <span className="material-symbol material-symbol--filled" style={{ fontSize: 22 }}>
+              play_arrow
+            </span>
+          </span>
+        </div>
+        <div className="shelf-card__meta">
+          <h3 className="mix-card__title">{track.title}</h3>
+          <span className="mix-card__sub">Canción · {track.artist}</span>
+        </div>
+      </button>
+    );
+  }
+
+  if (item.kind === "card" && item.card) {
+    const card = item.card;
+    const isRound = card.category === "artist";
+    const thumbKey = `shelf-c:${card.id}:${card.thumbnailUrl ?? ""}`;
+    const showImg = Boolean(card.thumbnailUrl && !failedThumbs[thumbKey]);
+    const fallbackIcon = isRound
+      ? "person"
+      : card.category === "album"
+        ? "album"
+        : "queue_music";
+
+    return (
+      <button
+        type="button"
+        className={`shelf-card ${inGrid ? "shelf-card--grid" : ""}`}
+        onClick={() => onOpenBrowseItem(card)}
+      >
+        <div
+          className={`shelf-card__cover ${isRound ? "shelf-card__cover--round" : ""}`}
+          style={{ background: card.coverGradient }}
+        >
+          {showImg ? (
+            <img
+              src={card.thumbnailUrl}
+              alt=""
+              className={`cover-img ${isRound ? "cover-img--round" : ""}`}
+              referrerPolicy="no-referrer"
+              onError={() => onMarkThumbFailed(thumbKey)}
+            />
+          ) : (
+            <span className="material-symbol shelf-thumb-fallback" style={{ fontSize: 32 }}>
+              {fallbackIcon}
+            </span>
+          )}
+        </div>
+        <div className={`shelf-card__meta ${isRound ? "shelf-card__meta--center" : ""}`}>
+          <h3 className="mix-card__title">{card.title}</h3>
+          <span className="mix-card__sub">{card.subtitle}</span>
+        </div>
+      </button>
+    );
+  }
+
+  return null;
+}
+
+function HomeShelfCarousel({
+  shelf,
+  currentTrackId,
+  activeMenuTrackId,
+  failedThumbs,
+  onMarkThumbFailed,
+  onOpenShelf,
+  onOpenBrowseItem,
+  onPlayTrack,
+  onPlayShelfTracks,
+  onOpenTrackMenu,
+  onPrefetchTrack,
+  onCancelPrefetch,
+}: {
+  shelf: HomeShelf;
+  currentTrackId: string;
+  activeMenuTrackId: string | null;
+  failedThumbs: Record<string, boolean>;
+  onMarkThumbFailed: (key: string) => void;
+  onOpenShelf: (shelf: HomeShelf) => void;
+  onOpenBrowseItem: (card: PlaylistItem) => void;
+  onPlayTrack: (track: Track, contextTracks?: Track[], index?: number) => void;
+  onPlayShelfTracks: (tracks: Track[]) => void;
+  onOpenTrackMenu: (
+    event: React.MouseEvent,
+    track: Track,
+    playlist: PlaylistItem | null,
+  ) => void;
+  onPrefetchTrack?: (track: Track) => void;
+  onCancelPrefetch?: () => void;
+}) {
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
+  const trackItems = shelf.items
+    .map((item) => item.track)
+    .filter((t): t is Track => Boolean(t));
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+
+    const updateBounds = () => {
+      setCanScrollLeft(el.scrollLeft > 4);
+      setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+    };
+
+    updateBounds();
+    el.addEventListener("scroll", updateBounds, { passive: true });
+    const ro = new ResizeObserver(updateBounds);
+    ro.observe(el);
+    return () => {
+      el.removeEventListener("scroll", updateBounds);
+      ro.disconnect();
+    };
+  }, [shelf.items]);
+
+  const scrollByPage = (direction: -1 | 1) => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const step = Math.max(320, Math.floor(el.clientWidth * 0.78));
+    el.scrollBy({ left: direction * step, behavior: "smooth" });
+  };
+
+  const trackColumns: Track[][] = [];
+  if (shelf.layout === "tracks") {
+    for (let i = 0; i < trackItems.length; i += 4) {
+      trackColumns.push(trackItems.slice(i, i + 4));
+    }
+  }
+
+  return (
+    <section aria-label={shelf.title}>
+      <div className="section-header">
+        <h2 className="section-title">{shelf.title}</h2>
+
+        <div className="shelf-actions">
+          {shelf.layout === "tracks" ? (
+            trackItems.length > 0 && (
+              <button
+                type="button"
+                className="shelf-more-btn"
+                onClick={() => onPlayShelfTracks(trackItems)}
+              >
+                Reproducir todo
+              </button>
+            )
+          ) : (
+            <button
+              type="button"
+              className="shelf-more-btn"
+              onClick={() => onOpenShelf(shelf)}
+            >
+              Más
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="shelf-nav-btn"
+            aria-label={`Desplazar ${shelf.title} a la izquierda`}
+            disabled={!canScrollLeft}
+            onClick={() => scrollByPage(-1)}
+          >
+            <span className="material-symbol" style={{ fontSize: 18 }}>
+              chevron_left
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="shelf-nav-btn"
+            aria-label={`Desplazar ${shelf.title} a la derecha`}
+            disabled={!canScrollRight}
+            onClick={() => scrollByPage(1)}
+          >
+            <span className="material-symbol" style={{ fontSize: 18 }}>
+              chevron_right
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {shelf.layout === "tracks" ? (
+        <div ref={scrollerRef} className="shelf-tracks-carousel">
+          {trackColumns.map((col, colIdx) => (
+            <div key={`${shelf.id}-col-${colIdx}`} className="shelf-tracks-col">
+              {col.map((track) => {
+                const isCurrent = track.id === currentTrackId;
+                const isMenuOpen = track.id === activeMenuTrackId;
+                const thumbKey = `shelf-tr:${track.id}:${track.thumbnailUrl ?? ""}`;
+                const showImg = Boolean(track.thumbnailUrl && !failedThumbs[thumbKey]);
+
+                return (
+                  <div
+                    key={track.id}
+                    role="button"
+                    tabIndex={0}
+                    className={`shelf-track-row ${
+                      isCurrent ? "shelf-track-row--active" : ""
+                    } ${isMenuOpen ? "track-row--menu-open" : ""}`}
+                    onClick={() => onPlayTrack(track, [track], 0)}
+                    onMouseDown={() => onPrefetchTrack?.(track)}
+                    onMouseEnter={() => onPrefetchTrack?.(track)}
+                    onMouseLeave={() => onCancelPrefetch?.()}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onPlayTrack(track, [track], 0);
+                      }
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenTrackMenu(e, track, null);
+                    }}
+                  >
+                    <div
+                      className="shelf-track-row__cover"
+                      style={{ background: track.coverGradient }}
+                    >
+                      {showImg ? (
+                        <img
+                          src={track.thumbnailUrl}
+                          alt=""
+                          className="cover-img"
+                          referrerPolicy="no-referrer"
+                          onError={() => onMarkThumbFailed(thumbKey)}
+                        />
+                      ) : (
+                        <span
+                          className="material-symbol shelf-thumb-fallback"
+                          style={{ fontSize: 18 }}
+                        >
+                          music_note
+                        </span>
+                      )}
+                      <span className="shelf-track-row__play" aria-hidden="true">
+                        <span
+                          className="material-symbol material-symbol--filled"
+                          style={{ fontSize: 18 }}
+                        >
+                          play_arrow
+                        </span>
+                      </span>
+                    </div>
+
+                    <div className="shelf-track-row__info">
+                      <span className="shelf-track-row__title">{track.title}</span>
+                      <span className="shelf-track-row__sub">
+                        {track.album ? `${track.artist} · ${track.album}` : track.artist}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="track-more-btn"
+                      aria-label={`Opciones para ${track.title}`}
+                      title="Más opciones"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenTrackMenu(e, track, null);
+                      }}
+                    >
+                      <span className="material-symbol" style={{ fontSize: 18 }}>
+                        more_horiz
+                      </span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div ref={scrollerRef} className="shelf-cards-carousel">
+          {shelf.items.map((item, idx) => {
+            const key =
+              item.kind === "card"
+                ? `c-${item.card?.id ?? idx}`
+                : `t-${item.track?.id ?? idx}`;
+            return (
+              <ShelfCardButton
+                key={key}
+                item={item}
+                currentTrackId={currentTrackId}
+                failedThumbs={failedThumbs}
+                onMarkThumbFailed={onMarkThumbFailed}
+                onOpenBrowseItem={onOpenBrowseItem}
+                onPlayTrack={onPlayTrack}
+                onOpenTrackMenu={onOpenTrackMenu}
+                onPrefetchTrack={onPrefetchTrack}
+                onCancelPrefetch={onCancelPrefetch}
+              />
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function HomeView({
   tracks,
   quickAccess,
   mixes,
+  shelves,
+  expandedShelf,
   currentTrackId,
   selectedPlaylist,
   playlistTracks,
@@ -147,17 +530,25 @@ export function HomeView({
   activeMenuTrackId,
   onConnectAccount,
   onBackToHome,
+  onOpenShelf,
   onPlayTrack,
   onPlayMix,
+  onOpenBrowseItem,
+  onPlayShelfTracks,
   onSelectQuickItem,
   onOpenTrackMenu,
   onPrefetchTrack,
   onCancelPrefetch,
 }: HomeViewProps) {
+  const [failedThumbs, setFailedThumbs] = useState<Record<string, boolean>>({});
+  const markThumbFailed = (key: string) =>
+    setFailedThumbs((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+
   if (selectedPlaylist) {
-    const count = selectedPlaylist.pinnedLikes && !selectedPlaylist.browseId
-      ? likedCount
-      : playlistTracks.length;
+    const count =
+      selectedPlaylist.pinnedLikes && !selectedPlaylist.browseId
+        ? likedCount
+        : playlistTracks.length;
     return (
       <main className="glass-pane center-pane scroller">
         <section className="playlist-view-header" aria-label={selectedPlaylist.title}>
@@ -198,7 +589,9 @@ export function HomeView({
                 ? "ÁLBUM"
                 : selectedPlaylist.category === "mix"
                   ? "MIX DE YOUTUBE MUSIC"
-                  : "PLAYLIST"}
+                  : selectedPlaylist.category === "artist"
+                    ? "ARTISTA"
+                    : "PLAYLIST"}
             </div>
             <h1 className="playlist-view-title">{selectedPlaylist.title}</h1>
             <p className="hero-subtitle">
@@ -240,20 +633,25 @@ export function HomeView({
             </div>
           ) : playlistTracks.length > 0 ? (
             <div className="recent-list">
-              {playlistTracks.map((track, idx) => (
-                <TrackListRow
-                  key={`${track.id}-${idx}`}
-                  track={track}
-                  index={idx}
-                  isActive={track.id === currentTrackId}
-                  isMenuOpen={track.id === activeMenuTrackId}
-                  playlist={selectedPlaylist}
-                  onPlay={(t) => onPlayTrack(t, playlistTracks, idx)}
-                  onOpenMenu={onOpenTrackMenu}
-                  onPrefetch={onPrefetchTrack}
-                  onCancelPrefetch={onCancelPrefetch}
-                />
-              ))}
+              {playlistTracks.map((track, idx) => {
+                const tKey = `pl-t:${track.id}:${track.thumbnailUrl ?? ""}`;
+                return (
+                  <TrackListRow
+                    key={`${track.id}-${idx}`}
+                    track={track}
+                    index={idx}
+                    isActive={track.id === currentTrackId}
+                    isMenuOpen={track.id === activeMenuTrackId}
+                    playlist={selectedPlaylist}
+                    thumbFailed={Boolean(failedThumbs[tKey])}
+                    onThumbError={() => markThumbFailed(tKey)}
+                    onPlay={(t) => onPlayTrack(t, playlistTracks, idx)}
+                    onOpenMenu={onOpenTrackMenu}
+                    onPrefetch={onPrefetchTrack}
+                    onCancelPrefetch={onCancelPrefetch}
+                  />
+                );
+              })}
             </div>
           ) : (
             <div className="empty-state-card">
@@ -267,6 +665,71 @@ export function HomeView({
       </main>
     );
   }
+
+  if (expandedShelf) {
+    return (
+      <main className="glass-pane center-pane scroller">
+        <div className="section-header" style={{ paddingTop: 4 }}>
+          <h1 className="section-title">{expandedShelf.title}</h1>
+          <button
+            type="button"
+            className="secondary-pill-btn"
+            onClick={() => onOpenShelf(null)}
+          >
+            Volver a Inicio
+          </button>
+        </div>
+
+        <div className="shelf-expanded-grid">
+          {expandedShelf.items.map((item, idx) => {
+            const key =
+              item.kind === "card"
+                ? `grid-c-${item.card?.id ?? idx}`
+                : `grid-t-${item.track?.id ?? idx}`;
+            return (
+              <ShelfCardButton
+                key={key}
+                item={item}
+                inGrid
+                currentTrackId={currentTrackId}
+                failedThumbs={failedThumbs}
+                onMarkThumbFailed={markThumbFailed}
+                onOpenBrowseItem={onOpenBrowseItem}
+                onPlayTrack={onPlayTrack}
+                onOpenTrackMenu={onOpenTrackMenu}
+                onPrefetchTrack={onPrefetchTrack}
+                onCancelPrefetch={onCancelPrefetch}
+              />
+            );
+          })}
+        </div>
+      </main>
+    );
+  }
+
+  const displayedShelves: HomeShelf[] =
+    shelves.length > 0
+      ? shelves
+      : [
+          {
+            id: "fallback-mixes",
+            title: "Mixes para hoy",
+            layout: "cards",
+            items: mixes.map((mix) => ({
+              kind: "card",
+              card: {
+                id: mix.id,
+                browseId: mix.browseId,
+                title: mix.title,
+                subtitle: mix.subtitle,
+                category: "mix",
+                coverGradient: mix.coverGradient,
+                thumbnailUrl: mix.thumbnailUrl,
+                trackIds: [],
+              },
+            })),
+          },
+        ];
 
   return (
     <main className="glass-pane center-pane scroller">
@@ -338,65 +801,57 @@ export function HomeView({
       </section>
 
       <section className="quick-grid" aria-label="Accesos rápidos">
-        {quickAccess.slice(0, 4).map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className="quick-card"
-            onClick={() => onSelectQuickItem(item)}
-          >
-            <div className="quick-card__cover" style={{ background: item.coverGradient }}>
-              {item.thumbnailUrl && (
-                <img
-                  src={item.thumbnailUrl}
-                  alt=""
-                  className="cover-img"
-                  referrerPolicy="no-referrer"
-                />
-              )}
-            </div>
-            <div style={{ minWidth: 0 }}>
-              <h3 className="quick-card__title">{item.title}</h3>
-              <span className="quick-card__sub">{item.subtitle}</span>
-            </div>
-          </button>
-        ))}
-      </section>
-
-      <section aria-label="Mixes para hoy">
-        <div className="section-header">
-          <h2 className="section-title">Mixes para hoy</h2>
-          <button type="button" className="section-link" onClick={() => onPlayMix(mixes[0])}>
-            Ver todo
-          </button>
-        </div>
-
-        <div className="mixes-grid">
-          {mixes.slice(0, 4).map((mix) => (
+        {quickAccess.slice(0, 4).map((item) => {
+          const qKey = `qa:${item.id}:${item.thumbnailUrl ?? ""}`;
+          const showImg = Boolean(item.thumbnailUrl && !failedThumbs[qKey]);
+          return (
             <button
-              key={mix.id}
+              key={item.id}
               type="button"
-              className="mix-card"
-              onClick={() => onPlayMix(mix)}
+              className="quick-card"
+              onClick={() => onSelectQuickItem(item)}
             >
-              <div className="mix-card__cover" style={{ background: mix.coverGradient }}>
-                {mix.thumbnailUrl && (
+              <div className="quick-card__cover" style={{ background: item.coverGradient }}>
+                {showImg ? (
                   <img
-                    src={mix.thumbnailUrl}
+                    src={item.thumbnailUrl}
                     alt=""
                     className="cover-img"
                     referrerPolicy="no-referrer"
+                    onError={() => markThumbFailed(qKey)}
                   />
+                ) : (
+                  <span className="material-symbol shelf-thumb-fallback" style={{ fontSize: 20 }}>
+                    queue_music
+                  </span>
                 )}
               </div>
-              <div>
-                <h3 className="mix-card__title">{mix.title}</h3>
-                <span className="mix-card__sub">{mix.subtitle}</span>
+              <div style={{ minWidth: 0 }}>
+                <h3 className="quick-card__title">{item.title}</h3>
+                <span className="quick-card__sub">{item.subtitle}</span>
               </div>
             </button>
-          ))}
-        </div>
+          );
+        })}
       </section>
+
+      {displayedShelves.map((shelf) => (
+        <HomeShelfCarousel
+          key={shelf.id}
+          shelf={shelf}
+          currentTrackId={currentTrackId}
+          activeMenuTrackId={activeMenuTrackId}
+          failedThumbs={failedThumbs}
+          onMarkThumbFailed={markThumbFailed}
+          onOpenShelf={(target) => onOpenShelf(target)}
+          onOpenBrowseItem={onOpenBrowseItem}
+          onPlayTrack={onPlayTrack}
+          onPlayShelfTracks={onPlayShelfTracks}
+          onOpenTrackMenu={onOpenTrackMenu}
+          onPrefetchTrack={onPrefetchTrack}
+          onCancelPrefetch={onCancelPrefetch}
+        />
+      ))}
 
       <section aria-label="Recomendaciones y recientes">
         <div className="section-header" style={{ marginBottom: 8 }}>
@@ -406,20 +861,25 @@ export function HomeView({
         </div>
 
         <div className="recent-list">
-          {tracks.slice(0, 6).map((track, idx) => (
-            <TrackListRow
-              key={`${track.id}-${idx}`}
-              track={track}
-              index={idx}
-              isActive={track.id === currentTrackId}
-              isMenuOpen={track.id === activeMenuTrackId}
-              playlist={null}
-              onPlay={(t) => onPlayTrack(t, [t], 0)}
-              onOpenMenu={onOpenTrackMenu}
-              onPrefetch={onPrefetchTrack}
-              onCancelPrefetch={onCancelPrefetch}
-            />
-          ))}
+          {tracks.slice(0, 6).map((track, idx) => {
+            const rKey = `rec:${track.id}:${track.thumbnailUrl ?? ""}`;
+            return (
+              <TrackListRow
+                key={`${track.id}-${idx}`}
+                track={track}
+                index={idx}
+                isActive={track.id === currentTrackId}
+                isMenuOpen={track.id === activeMenuTrackId}
+                playlist={null}
+                thumbFailed={Boolean(failedThumbs[rKey])}
+                onThumbError={() => markThumbFailed(rKey)}
+                onPlay={(t) => onPlayTrack(t, [t], 0)}
+                onOpenMenu={onOpenTrackMenu}
+                onPrefetch={onPrefetchTrack}
+                onCancelPrefetch={onCancelPrefetch}
+              />
+            );
+          })}
         </div>
       </section>
     </main>

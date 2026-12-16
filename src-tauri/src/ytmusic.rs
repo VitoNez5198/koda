@@ -104,9 +104,27 @@ pub struct YtmLibraryResult {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct YtmHomeShelfItem {
+    pub kind: String,
+    pub card: Option<YtmCard>,
+    pub track: Option<YtmTrack>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YtmHomeShelf {
+    pub id: String,
+    pub title: String,
+    pub layout: String,
+    pub items: Vec<YtmHomeShelfItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct YtmHomeResult {
     pub quick_picks: Vec<YtmTrack>,
     pub mixes: Vec<YtmCard>,
+    pub shelves: Vec<YtmHomeShelf>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -128,18 +146,24 @@ pub struct ResolvedStream {
     pub thumbnail_url: Option<String>,
 }
 
-async fn innertube_post(app: &AppHandle, endpoint: &str, mut payload: Value) -> Result<Value, String> {
+async fn innertube_post_with_visitor(
+    app: &AppHandle,
+    endpoint: &str,
+    mut payload: Value,
+    visitor_data: Option<&str>,
+) -> Result<Value, String> {
     if let Some(obj) = payload.as_object_mut() {
-        obj.insert(
-            "context".to_string(),
-            json!({
-                "client": {
-                    "clientName": "WEB_REMIX",
-                    "clientVersion": auth::YTM_CLIENT_VERSION,
-                    "hl": "es"
-                }
-            }),
-        );
+        let mut client_ctx = json!({
+            "clientName": "WEB_REMIX",
+            "clientVersion": auth::YTM_CLIENT_VERSION,
+            "hl": "es"
+        });
+        if let Some(vd) = visitor_data.filter(|s| !s.is_empty()) {
+            if let Some(ctx_obj) = client_ctx.as_object_mut() {
+                ctx_obj.insert("visitorData".to_string(), json!(vd));
+            }
+        }
+        obj.insert("context".to_string(), json!({ "client": client_ctx }));
     }
 
     let client = shared_client();
@@ -179,6 +203,10 @@ async fn innertube_post(app: &AppHandle, endpoint: &str, mut payload: Value) -> 
     resp.json::<Value>()
         .await
         .map_err(|e| format!("Respuesta inválida de YouTube Music: {e}"))
+}
+
+async fn innertube_post(app: &AppHandle, endpoint: &str, payload: Value) -> Result<Value, String> {
+    innertube_post_with_visitor(app, endpoint, payload, None).await
 }
 
 fn extract_runs_text(val: &Value) -> Option<String> {
@@ -723,78 +751,281 @@ pub async fn get_ytm_library(app: AppHandle) -> Result<YtmLibraryResult, String>
     })
 }
 
+fn extract_continuation_token(val: &Value) -> Option<String> {
+    let mut conts = Vec::new();
+    collect_keyed_objects(val, "nextContinuationData", &mut conts);
+    for c in conts {
+        if let Some(tok) = c.get("continuation").and_then(|v| v.as_str()) {
+            if !tok.is_empty() {
+                return Some(tok.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_home_shelves(pages: &[Value]) -> Vec<YtmHomeShelf> {
+    let mut shelves: Vec<YtmHomeShelf> = Vec::new();
+    let mut seen_titles: HashSet<String> = HashSet::new();
+
+    for page in pages {
+        let mut raw_carousels = Vec::new();
+        collect_keyed_objects(page, "musicCarouselShelfRenderer", &mut raw_carousels);
+
+        for carousel in raw_carousels {
+            let title = carousel
+                .get("header")
+                .and_then(|h| h.get("musicCarouselShelfBasicHeaderRenderer"))
+                .and_then(|b| b.get("title"))
+                .and_then(extract_runs_text)
+                .unwrap_or_else(|| "Recomendados".to_string());
+
+            let title_key = title.to_lowercase();
+            if !seen_titles.insert(title_key.clone()) {
+                continue;
+            }
+
+            let Some(contents) = carousel.get("contents").and_then(|c| c.as_array()) else {
+                continue;
+            };
+
+            let has_list_items = contents
+                .iter()
+                .any(|c| c.get("musicResponsiveListItemRenderer").is_some());
+
+            let mut items: Vec<YtmHomeShelfItem> = Vec::new();
+            let layout = if has_list_items {
+                let mut seen_vids = HashSet::new();
+                for entry in contents {
+                    let Some(r) = entry.get("musicResponsiveListItemRenderer") else {
+                        continue;
+                    };
+                    let Some(track) = parse_list_item_track(r, &title) else {
+                        continue;
+                    };
+                    if seen_vids.insert(track.video_id.clone()) {
+                        items.push(YtmHomeShelfItem {
+                            kind: "track".to_string(),
+                            card: None,
+                            track: Some(track),
+                        });
+                        if items.len() >= 20 {
+                            break;
+                        }
+                    }
+                }
+                "tracks"
+            } else {
+                let mut seen_cards = HashSet::new();
+                let mut seen_vids = HashSet::new();
+                for entry in contents {
+                    let Some(r) = entry.get("musicTwoRowItemRenderer") else {
+                        continue;
+                    };
+                    if let Some(track) = parse_two_row_track(r, &title) {
+                        if seen_vids.insert(track.video_id.clone()) {
+                            items.push(YtmHomeShelfItem {
+                                kind: "track".to_string(),
+                                card: None,
+                                track: Some(track),
+                            });
+                        }
+                    } else if let Some(card) = parse_two_row_card(r, "mix") {
+                        if card.browse_id.starts_with("FEmusic") {
+                            continue;
+                        }
+                        if seen_cards.insert(card.browse_id.clone()) {
+                            items.push(YtmHomeShelfItem {
+                                kind: "card".to_string(),
+                                card: Some(card),
+                                track: None,
+                            });
+                        }
+                    }
+                    if items.len() >= 24 {
+                        break;
+                    }
+                }
+                "cards"
+            };
+
+            if items.len() < 2 {
+                continue;
+            }
+
+            let id = format!(
+                "shelf-{}",
+                shelves.len() + 1
+            );
+            shelves.push(YtmHomeShelf {
+                id,
+                title,
+                layout: layout.to_string(),
+                items,
+            });
+            if shelves.len() >= 10 {
+                break;
+            }
+        }
+        if shelves.len() >= 10 {
+            break;
+        }
+    }
+
+    shelves
+}
+
 #[tauri::command]
 pub async fn get_ytm_home(app: AppHandle) -> Result<YtmHomeResult, String> {
-    let json_val = innertube_post(&app, "browse", json!({ "browseId": "FEmusic_home" })).await?;
+    let page1 = innertube_post(&app, "browse", json!({ "browseId": "FEmusic_home" })).await?;
+    let visitor_data = page1
+        .get("responseContext")
+        .and_then(|r| r.get("visitorData"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
 
-    let mut quick_picks: Vec<YtmTrack> = Vec::new();
-    let mut seen_tracks: HashSet<String> = HashSet::new();
-    let mut list_items = Vec::new();
-    collect_keyed_objects(&json_val, "musicResponsiveListItemRenderer", &mut list_items);
-
-    for item in list_items {
-        if let Some(track) = parse_list_item_track(item, "Inicio") {
-            if seen_tracks.insert(track.video_id.clone()) {
-                quick_picks.push(track);
-                if quick_picks.len() >= 10 {
-                    break;
-                }
-            }
-        }
+    let mut pages = vec![page1];
+    for _ in 0..2 {
+        let Some(token) = pages.last().and_then(extract_continuation_token) else {
+            break;
+        };
+        let Ok(next_page) = innertube_post_with_visitor(
+            &app,
+            "browse",
+            json!({ "continuation": token }),
+            visitor_data.as_deref(),
+        )
+        .await
+        else {
+            break;
+        };
+        pages.push(next_page);
     }
+
+    let shelves = parse_home_shelves(&pages);
 
     let mut mixes: Vec<YtmCard> = Vec::new();
-    let mut seen_cards: HashSet<String> = HashSet::new();
-    let mut two_rows = Vec::new();
-    collect_keyed_objects(&json_val, "musicTwoRowItemRenderer", &mut two_rows);
-
-    for item in two_rows {
-        if quick_picks.len() < 10 {
-            if let Some(track) = parse_two_row_track(item, "Inicio") {
-                if seen_tracks.insert(track.video_id.clone()) {
-                    quick_picks.push(track);
-                }
-            }
+    let mut seen_mix_ids: HashSet<String> = HashSet::new();
+    for shelf in &shelves {
+        if !shelf.title.to_lowercase().contains("mix") || shelf.layout != "cards" {
+            continue;
         }
-
-        if mixes.len() < 8 {
-            if let Some(card) = parse_two_row_card(item, "mix") {
-                if seen_cards.insert(card.browse_id.clone()) {
-                    mixes.push(card);
+        for item in &shelf.items {
+            if let Some(card) = &item.card {
+                if seen_mix_ids.insert(card.browse_id.clone()) {
+                    mixes.push(card.clone());
                 }
             }
         }
     }
-
-    if quick_picks.len() < 4 && auth::load_session(&app).is_some() {
-        for fallback_browse in ["FEmusic_history", "VLLM"] {
-            if let Ok(extra_val) =
-                innertube_post(&app, "browse", json!({ "browseId": fallback_browse })).await
-            {
-                let mut extra_items = Vec::new();
-                collect_keyed_objects(
-                    &extra_val,
-                    "musicResponsiveListItemRenderer",
-                    &mut extra_items,
-                );
-                for item in extra_items {
-                    if let Some(track) = parse_list_item_track(item, "Tu cuenta") {
-                        if seen_tracks.insert(track.video_id.clone()) {
-                            quick_picks.push(track);
-                            if quick_picks.len() >= 10 {
-                                break;
-                            }
+    if mixes.len() < 16 {
+        for shelf in &shelves {
+            if shelf.layout != "cards" {
+                continue;
+            }
+            for item in &shelf.items {
+                if let Some(card) = &item.card {
+                    if card.category != "artist" && seen_mix_ids.insert(card.browse_id.clone()) {
+                        mixes.push(card.clone());
+                        if mixes.len() >= 16 {
+                            break;
                         }
                     }
                 }
             }
-            if quick_picks.len() >= 6 {
+            if mixes.len() >= 16 {
                 break;
             }
         }
     }
 
-    Ok(YtmHomeResult { quick_picks, mixes })
+    let mut candidate_order: Vec<String> = Vec::new();
+    let mut track_by_id: HashMap<String, YtmTrack> = HashMap::new();
+    let mut listen_again_ids: HashSet<String> = HashSet::new();
+
+    for shelf in &shelves {
+        let lower_title = shelf.title.to_lowercase();
+        let is_listen_again =
+            lower_title.contains("volver a escuchar") || lower_title.contains("listen again");
+        for item in &shelf.items {
+            if let Some(track) = &item.track {
+                if is_listen_again {
+                    listen_again_ids.insert(track.video_id.clone());
+                }
+                if !track_by_id.contains_key(&track.video_id) {
+                    candidate_order.push(track.video_id.clone());
+                    track_by_id.insert(track.video_id.clone(), track.clone());
+                }
+            }
+        }
+    }
+
+    let mut history_counts: HashMap<String, usize> = HashMap::new();
+    if auth::load_session(&app).is_some() {
+        if let Ok(hist_val) =
+            innertube_post(&app, "browse", json!({ "browseId": "FEmusic_history" })).await
+        {
+            let mut hist_items = Vec::new();
+            collect_keyed_objects(&hist_val, "musicResponsiveListItemRenderer", &mut hist_items);
+            for item in hist_items {
+                if let Some(track) = parse_list_item_track(item, "Más reproducidas") {
+                    *history_counts.entry(track.video_id.clone()).or_insert(0) += 1;
+                    if !track_by_id.contains_key(&track.video_id) {
+                        candidate_order.push(track.video_id.clone());
+                        track_by_id.insert(track.video_id.clone(), track);
+                    }
+                }
+            }
+        }
+
+        if candidate_order.len() < 8 {
+            if let Ok(likes_val) =
+                innertube_post(&app, "browse", json!({ "browseId": "VLLM" })).await
+            {
+                let mut likes_items = Vec::new();
+                collect_keyed_objects(
+                    &likes_val,
+                    "musicResponsiveListItemRenderer",
+                    &mut likes_items,
+                );
+                for item in likes_items {
+                    if let Some(track) = parse_list_item_track(item, "Tus Me Gusta") {
+                        if !track_by_id.contains_key(&track.video_id) {
+                            candidate_order.push(track.video_id.clone());
+                            track_by_id.insert(track.video_id.clone(), track);
+                        }
+                        if candidate_order.len() >= 20 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut scored_tracks: Vec<(usize, usize, YtmTrack)> = candidate_order
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, vid)| {
+            let track = track_by_id.remove(&vid)?;
+            let bonus = if listen_again_ids.contains(&vid) { 100 } else { 0 };
+            let hist = history_counts.get(&vid).copied().unwrap_or(0) * 10;
+            Some((bonus + hist, idx, track))
+        })
+        .collect();
+
+    scored_tracks.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let quick_picks: Vec<YtmTrack> = scored_tracks
+        .into_iter()
+        .take(12)
+        .map(|(_, _, t)| t)
+        .collect();
+
+    Ok(YtmHomeResult {
+        quick_picks,
+        mixes,
+        shelves,
+    })
 }
 
 #[tauri::command]
@@ -2901,5 +3132,107 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert!((lines[0].time_sec - 10.5).abs() < 1e-6);
         assert_eq!(lines[0].text, "Hola mundo");
+    }
+
+    #[test]
+    fn parses_home_carousel_shelves_and_continuation_token() {
+        let page1 = json!({
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [
+                                        {
+                                            "musicCarouselShelfRenderer": {
+                                                "header": {
+                                                    "musicCarouselShelfBasicHeaderRenderer": {
+                                                        "title": { "runs": [{ "text": "Volver a escuchar" }] }
+                                                    }
+                                                },
+                                                "contents": [
+                                                    {
+                                                        "musicTwoRowItemRenderer": {
+                                                            "title": { "runs": [{ "text": "Mi Supermix" }] },
+                                                            "subtitle": { "runs": [{ "text": "Daddy Yankee, Bad Bunny" }] },
+                                                            "navigationEndpoint": {
+                                                                "browseEndpoint": {
+                                                                    "browseId": "RDTMAK5uy_mix1",
+                                                                    "browseEndpointContextSupportedConfigs": {
+                                                                        "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_PLAYLIST" }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    {
+                                                        "musicTwoRowItemRenderer": {
+                                                            "title": { "runs": [{ "text": "EoO" }] },
+                                                            "subtitle": { "runs": [{ "text": "Canción • Bad Bunny" }] },
+                                                            "navigationEndpoint": {
+                                                                "watchEndpoint": { "videoId": "eoo123" }
+                                                            }
+                                                        }
+                                                    }
+                                                ]
+                                            }
+                                        },
+                                        {
+                                            "musicCarouselShelfRenderer": {
+                                                "header": {
+                                                    "musicCarouselShelfBasicHeaderRenderer": {
+                                                        "title": { "runs": [{ "text": "Mixes de canciones" }] }
+                                                    }
+                                                },
+                                                "contents": [
+                                                    {
+                                                        "musicResponsiveListItemRenderer": {
+                                                            "playlistItemData": { "videoId": "vidA" },
+                                                            "flexColumns": [
+                                                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "La Difícil" }] } } },
+                                                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Bad Bunny • 3:00" }] } } }
+                                                            ]
+                                                        }
+                                                    },
+                                                    {
+                                                        "musicResponsiveListItemRenderer": {
+                                                            "playlistItemData": { "videoId": "vidB" },
+                                                            "flexColumns": [
+                                                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Starboy" }] } } },
+                                                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "The Weeknd • 3:50" }] } } }
+                                                            ]
+                                                        }
+                                                    }
+                                                ]
+                                            }
+                                        }
+                                    ],
+                                    "continuations": [{
+                                        "nextContinuationData": { "continuation": "CONT_TOKEN_ABC" }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+
+        assert_eq!(
+            extract_continuation_token(&page1).as_deref(),
+            Some("CONT_TOKEN_ABC")
+        );
+
+        let shelves = parse_home_shelves(&[page1]);
+        assert_eq!(shelves.len(), 2);
+        assert_eq!(shelves[0].title, "Volver a escuchar");
+        assert_eq!(shelves[0].layout, "cards");
+        assert_eq!(shelves[0].items.len(), 2);
+        assert_eq!(shelves[0].items[0].kind, "card");
+        assert_eq!(shelves[0].items[1].kind, "track");
+        assert_eq!(shelves[1].title, "Mixes de canciones");
+        assert_eq!(shelves[1].layout, "tracks");
+        assert_eq!(shelves[1].items.len(), 2);
     }
 }

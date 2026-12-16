@@ -1,4 +1,4 @@
-export type LibraryCategory = "playlist" | "album" | "mix";
+export type LibraryCategory = "playlist" | "album" | "mix" | "artist";
 
 export interface PlaylistItem {
   id: string;
@@ -64,7 +64,9 @@ export function formatPlaylistSubtitle(item: PlaylistItem, count: number): strin
       ? "Álbum"
       : item.category === "mix"
         ? "Mix"
-        : "Playlist";
+        : item.category === "artist"
+          ? "Artista"
+          : "Playlist";
   return `${label} · ${count} ${count === 1 ? "tema" : "temas"}`;
 }
 

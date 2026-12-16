@@ -47,9 +47,36 @@ export interface YtmLibraryResult {
   albums: YtmCardDto[];
 }
 
+export interface YtmHomeShelfItemDto {
+  kind: "card" | "track";
+  card: YtmCardDto | null;
+  track: YtmTrackDto | null;
+}
+
+export interface YtmHomeShelfDto {
+  id: string;
+  title: string;
+  layout: "cards" | "tracks";
+  items: YtmHomeShelfItemDto[];
+}
+
 export interface YtmHomeResult {
   quickPicks: YtmTrackDto[];
   mixes: YtmCardDto[];
+  shelves: YtmHomeShelfDto[];
+}
+
+export interface HomeShelfItem {
+  kind: "card" | "track";
+  card?: PlaylistItem;
+  track?: Track;
+}
+
+export interface HomeShelf {
+  id: string;
+  title: string;
+  layout: "cards" | "tracks";
+  items: HomeShelfItem[];
 }
 
 export interface YtmPlaylistDetail {
@@ -115,7 +142,9 @@ export function dtoToPlaylistItem(dto: YtmCardDto): PlaylistItem {
       ? "album"
       : dto.category === "mix"
         ? "mix"
-        : "playlist";
+        : dto.category === "artist"
+          ? "artist"
+          : "playlist";
   return {
     id: dto.browseId || dto.id,
     browseId: dto.browseId,
@@ -137,6 +166,25 @@ export function dtoToMixCard(dto: YtmCardDto): MixCard {
     subtitle: dto.subtitle,
     coverGradient: pickGradient(dto.browseId || dto.title),
     thumbnailUrl: dto.thumbnailUrl ?? undefined,
+  };
+}
+
+export function dtoToHomeShelf(dto: YtmHomeShelfDto): HomeShelf {
+  return {
+    id: dto.id,
+    title: dto.title,
+    layout: dto.layout,
+    items: dto.items
+      .map((item): HomeShelfItem | null => {
+        if (item.kind === "track" && item.track) {
+          return { kind: "track", track: dtoToTrack(item.track) };
+        }
+        if (item.kind === "card" && item.card) {
+          return { kind: "card", card: dtoToPlaylistItem(item.card) };
+        }
+        return null;
+      })
+      .filter((x): x is HomeShelfItem => Boolean(x)),
   };
 }
 

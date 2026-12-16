@@ -34,8 +34,10 @@ import {
   saveTheme,
 } from "./data/theme";
 import {
+  HomeShelf,
   SearchFilter,
   YtmSearchResult,
+  dtoToHomeShelf,
   dtoToMixCard,
   dtoToPlaylistItem,
   dtoToTrack,
@@ -87,6 +89,37 @@ const VALID_LIBRARY_SORTS: LibrarySort[] = [
   "creator",
   "tracks",
 ];
+
+interface PlayHistoryEntry {
+  track: Track;
+  plays: number;
+  lastPlayedAt: number;
+}
+
+const PLAY_HISTORY_KEY = "soniq.playHistory";
+
+function loadPlayHistory(): PlayHistoryEntry[] {
+  try {
+    const raw = localStorage.getItem(PLAY_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (entry): entry is PlayHistoryEntry =>
+        Boolean(entry?.track?.id) && typeof entry.plays === "number",
+    );
+  } catch {
+    return [];
+  }
+}
+
+function savePlayHistory(entries: PlayHistoryEntry[]) {
+  try {
+    localStorage.setItem(PLAY_HISTORY_KEY, JSON.stringify(entries.slice(0, 120)));
+  } catch {
+    // Almacenamiento lleno o no disponible
+  }
+}
 
 type QueueMode = "collection" | "radio";
 
@@ -146,6 +179,11 @@ export function App() {
   const [homeTracks, setHomeTracks] = useState<Track[]>(INITIAL_TRACKS);
   const [quickAccess, setQuickAccess] = useState<PlaylistItem[]>(QUICK_ACCESS);
   const [mixes, setMixes] = useState<MixCard[]>(TODAY_MIXES);
+  const [homeShelves, setHomeShelves] = useState<HomeShelf[]>([]);
+  const [expandedShelf, setExpandedShelf] = useState<HomeShelf | null>(null);
+  const [playHistory, setPlayHistory] = useState<PlayHistoryEntry[]>(() =>
+    loadPlayHistory(),
+  );
   const [syncingLibrary, setSyncingLibrary] = useState<boolean>(false);
 
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
@@ -241,6 +279,7 @@ export function App() {
   const radioPoolRef = useRef<Track[]>([]);
   const radioLoadingRef = useRef<boolean>(false);
   const contextVersionRef = useRef<number>(0);
+  const lastRecordedPlayRef = useRef<{ vid: string; at: number } | null>(null);
   const unshuffledQueueRef = useRef<Track[] | null>(null);
   const shuffleRef = useRef<boolean>(shuffle);
   shuffleRef.current = shuffle;
@@ -286,10 +325,58 @@ export function App() {
       if (unshuffledQueueRef.current) {
         unshuffledQueueRef.current = unshuffledQueueRef.current.map(patch);
       }
+      setPlayHistory((prev) =>
+        prev.map((entry) =>
+          entry.track.videoId === videoId
+            ? { ...entry, track: patch(entry.track) }
+            : entry,
+        ),
+      );
       setCurrentTrack(patch);
     },
     [],
   );
+
+  const recordTrackPlay = useCallback((track: Track) => {
+    const vid = track.videoId;
+    if (!vid) return;
+    const now = Date.now();
+    if (
+      lastRecordedPlayRef.current &&
+      lastRecordedPlayRef.current.vid === vid &&
+      now - lastRecordedPlayRef.current.at < 2000
+    ) {
+      return;
+    }
+    lastRecordedPlayRef.current = { vid, at: now };
+
+    setPlayHistory((prev) => {
+      const idx = prev.findIndex((e) => e.track.videoId === vid || e.track.id === track.id);
+      let next: PlayHistoryEntry[];
+      if (idx >= 0) {
+        next = prev.map((entry, i) =>
+          i === idx
+            ? {
+                track: {
+                  ...entry.track,
+                  ...track,
+                  durationSec: track.durationSec || entry.track.durationSec,
+                  thumbnailUrl: track.thumbnailUrl || entry.track.thumbnailUrl,
+                },
+                plays: entry.plays + 1,
+                lastPlayedAt: now,
+              }
+            : entry,
+        );
+      } else {
+        next = [{ track, plays: 1, lastPlayedAt: now }, ...prev];
+      }
+      next.sort((a, b) => b.plays - a.plays || b.lastPlayedAt - a.lastPlayedAt);
+      const capped = next.slice(0, 120);
+      savePlayHistory(capped);
+      return capped;
+    });
+  }, []);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -384,8 +471,9 @@ export function App() {
       try {
         const [libRes, homeRes] = await Promise.all([getYtmLibrary(), getYtmHome()]);
 
+        let remoteItems: PlaylistItem[] = [];
         if (libRes.connected) {
-          const remoteItems = [
+          remoteItems = [
             ...libRes.playlists.map(dtoToPlaylistItem),
             ...libRes.albums.map(dtoToPlaylistItem),
           ];
@@ -422,11 +510,41 @@ export function App() {
           });
         }
 
-        if (homeRes.mixes.length > 0) {
-          const convertedMixes = homeRes.mixes.map(dtoToMixCard);
-          setMixes(convertedMixes.slice(0, 4));
-          const quickCards = homeRes.mixes.slice(0, 4).map(dtoToPlaylistItem);
-          setQuickAccess(quickCards);
+        const convertedShelves = (homeRes.shelves ?? []).map(dtoToHomeShelf);
+        const hasLibraryShelf = convertedShelves.some((s) => {
+          const lower = s.title.toLowerCase();
+          return lower.includes("biblioteca") || lower.includes("library");
+        });
+        if (!hasLibraryShelf && remoteItems.length > 0) {
+          convertedShelves.push({
+            id: "shelf-library",
+            title: "De tu biblioteca",
+            layout: "cards",
+            items: remoteItems.slice(0, 16).map((card) => ({ kind: "card", card })),
+          });
+        }
+        setHomeShelves(convertedShelves);
+
+        const convertedMixes = homeRes.mixes.map(dtoToMixCard);
+        if (convertedMixes.length > 0) {
+          setMixes(convertedMixes);
+        }
+
+        const listenAgainShelf = convertedShelves.find((s) => {
+          const lower = s.title.toLowerCase();
+          return lower.includes("volver a escuchar") || lower.includes("listen again");
+        });
+        const listenAgainCards =
+          listenAgainShelf?.items
+            .map((it) => it.card)
+            .filter((c): c is PlaylistItem => Boolean(c)) ?? [];
+
+        if (listenAgainCards.length > 0) {
+          setQuickAccess(listenAgainCards.slice(0, 4));
+        } else if (homeRes.mixes.length > 0) {
+          setQuickAccess(homeRes.mixes.slice(0, 4).map(dtoToPlaylistItem));
+        } else if (remoteItems.length > 0) {
+          setQuickAccess(remoteItems.slice(0, 4));
         }
 
         if (notifySuccess) {
@@ -480,6 +598,7 @@ export function App() {
     setContextMenu(null);
     setSearchQuery("");
     setSearchResults(null);
+    setExpandedShelf(null);
     setActivePlaylistId(null);
     setActiveBrowseItem(null);
   }, []);
@@ -514,6 +633,8 @@ export function App() {
           setHomeTracks(INITIAL_TRACKS);
           setQuickAccess(QUICK_ACCESS);
           setMixes(TODAY_MIXES);
+          setHomeShelves([]);
+          setExpandedShelf(null);
           unshuffledQueueRef.current = null;
           setQueue([]);
           setQueueIndex(0);
@@ -630,6 +751,9 @@ export function App() {
       setCurrentTrack(track);
       setCurrentTimeSec(0);
       setAudioDurationSec(track.durationSec);
+      if (!forceYtDlp && track.videoId) {
+        recordTrackPlay(track);
+      }
 
       if (!track.videoId) {
         loadedVideoIdRef.current = null;
@@ -765,7 +889,7 @@ export function App() {
         }
       }
     },
-    [getActiveAudio, getAudioBySlot, isMuted, showToast, updateTrackMeta, volume],
+    [getActiveAudio, getAudioBySlot, isMuted, recordTrackPlay, showToast, updateTrackMeta, volume],
   );
 
   const fetchNextSimilarTrack = useCallback(
@@ -1222,6 +1346,8 @@ export function App() {
     setHomeTracks(INITIAL_TRACKS);
     setQuickAccess(QUICK_ACCESS);
     setMixes(TODAY_MIXES);
+    setHomeShelves([]);
+    setExpandedShelf(null);
     unshuffledQueueRef.current = null;
     setQueue([]);
     setQueueIndex(0);
@@ -1272,6 +1398,7 @@ export function App() {
 
   const openPlaylistOrBrowseItem = async (item: PlaylistItem, autoPlay = false) => {
     setSearchQuery("");
+    setExpandedShelf(null);
     const existsInSidebar = playlists.some((p) => p.id === item.id);
     if (existsInSidebar) {
       setActivePlaylistId(item.id);
@@ -1714,8 +1841,30 @@ export function App() {
   };
 
   const isSearching = searchQuery.trim().length > 0;
-  const canGoBack = isSearching || selectedPlaylist !== null || expandedPlayerOpen;
+  const canGoBack =
+    isSearching ||
+    selectedPlaylist !== null ||
+    expandedShelf !== null ||
+    expandedPlayerOpen;
   const activeMenuTrackId = contextMenu?.track.id ?? null;
+
+  const quickPicksTracks = useMemo(() => {
+    const merged: Track[] = [];
+    const seen = new Set<string>();
+    const addUnique = (t: Track) => {
+      const key = t.videoId || t.id;
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      merged.push(t);
+    };
+    for (const entry of playHistory) {
+      addUnique(entry.track);
+    }
+    for (const track of homeTracks) {
+      addUnique(track);
+    }
+    return merged.slice(0, 12);
+  }, [homeTracks, playHistory]);
 
   const expandedPlaylistTracks = useMemo(() => {
     if (selectedPlaylist) return playlistTracks;
@@ -1824,6 +1973,7 @@ export function App() {
               setSearchQuery(val);
               if (val.trim()) {
                 setExpandedPlayerOpen(false);
+                setExpandedShelf(null);
                 setActivePlaylistId(null);
                 setActiveBrowseItem(null);
               }
@@ -1832,6 +1982,7 @@ export function App() {
             onGoHome={() => {
               setExpandedPlayerOpen(false);
               setSearchQuery("");
+              setExpandedShelf(null);
               setActivePlaylistId(null);
               setActiveBrowseItem(null);
             }}
@@ -1842,9 +1993,11 @@ export function App() {
                 setExpandedPlayerOpen(false);
               } else if (isSearching) {
                 setSearchQuery("");
-              } else {
+              } else if (selectedPlaylist !== null) {
                 setActivePlaylistId(null);
                 setActiveBrowseItem(null);
+              } else {
+                setExpandedShelf(null);
               }
             }}
             onForward={() => {}}
@@ -1949,9 +2102,11 @@ export function App() {
               />
             ) : (
               <HomeView
-                tracks={homeTracks}
+                tracks={quickPicksTracks}
                 quickAccess={quickAccess}
                 mixes={mixes}
+                shelves={homeShelves}
+                expandedShelf={expandedShelf}
                 currentTrackId={currentTrack.id}
                 selectedPlaylist={selectedPlaylist}
                 playlistTracks={playlistTracks}
@@ -1961,9 +2116,11 @@ export function App() {
                 activeMenuTrackId={activeMenuTrackId}
                 onConnectAccount={() => void handleLoginGoogle(false)}
                 onBackToHome={() => {
+                  setExpandedShelf(null);
                   setActivePlaylistId(null);
                   setActiveBrowseItem(null);
                 }}
+                onOpenShelf={setExpandedShelf}
                 onPlayTrack={(track, contextTracks, idx) =>
                   void startTrackPlayback(track, {
                     contextQueue: contextTracks,
@@ -1975,6 +2132,16 @@ export function App() {
                   })
                 }
                 onPlayMix={handlePlayMix}
+                onOpenBrowseItem={(item) => void openPlaylistOrBrowseItem(item, false)}
+                onPlayShelfTracks={(tracks) => {
+                  if (tracks[0]) {
+                    void startTrackPlayback(tracks[0], {
+                      contextQueue: tracks,
+                      queueIndex: 0,
+                      mode: "collection",
+                    });
+                  }
+                }}
                 onSelectQuickItem={(item) => void openPlaylistOrBrowseItem(item, false)}
                 onOpenTrackMenu={(e, track, playlist) =>
                   openTrackMenu(e, track, playlist, false)
