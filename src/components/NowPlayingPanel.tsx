@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { LyricLine, Track, formatTime } from "../data/mockLibrary";
+import { MarqueeText } from "./MarqueeText";
 
 interface NowPlayingPanelProps {
   currentTrack: Track;
@@ -90,9 +91,9 @@ export function NowPlayingPanel({
         </div>
 
         <div className="now-track-head">
-          <div style={{ minWidth: 0 }}>
-            <h2 className="now-track-title">{currentTrack.title}</h2>
-            <div className="now-track-artist">{currentTrack.artist}</div>
+          <div style={{ flex: "1 1 auto", minWidth: 0 }}>
+            <MarqueeText as="h2" text={currentTrack.title} className="now-track-title" />
+            <MarqueeText text={currentTrack.artist} className="now-track-artist" />
           </div>
 
           <button

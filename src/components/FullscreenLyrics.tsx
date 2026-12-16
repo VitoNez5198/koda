@@ -5,6 +5,7 @@ import {
   handleLiquidPointerLeave,
   handleLiquidPointerMove,
 } from "../utils/liquidSpecular";
+import { MarqueeText } from "./MarqueeText";
 
 interface FullscreenLyricsProps {
   currentTrack: Track;
@@ -18,6 +19,10 @@ interface FullscreenLyricsProps {
   lyricsSource: string;
   lyricsLoading: boolean;
   lyricOffsetSec: number;
+  queue: Track[];
+  currentQueueIndex: number;
+  playlistTitle?: string;
+  playlistTracks?: Track[];
   onChangeOffset: (delta: number) => void;
   onResetOffset: () => void;
   onClose: () => void;
@@ -26,6 +31,13 @@ interface FullscreenLyricsProps {
   onNext: () => void;
   onSeek: (sec: number) => void;
   onToggleLike: () => void;
+  onSelectQueueTrack: (track: Track, queueIdx: number) => void;
+  onSelectPlaylistTrack?: (
+    track: Track,
+    contextTracks: Track[],
+    index: number,
+  ) => void;
+  onClearQueue: () => void;
 }
 
 export function FullscreenLyrics({
@@ -40,6 +52,10 @@ export function FullscreenLyrics({
   lyricsSource,
   lyricsLoading,
   lyricOffsetSec,
+  queue,
+  currentQueueIndex,
+  playlistTitle,
+  playlistTracks = [],
   onChangeOffset,
   onResetOffset,
   onClose,
@@ -48,8 +64,13 @@ export function FullscreenLyrics({
   onNext,
   onSeek,
   onToggleLike,
+  onSelectQueueTrack,
+  onSelectPlaylistTrack,
+  onClearQueue,
 }: FullscreenLyricsProps) {
   const [winFullscreen, setWinFullscreen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<"queue" | "playlist">("queue");
 
   const totalSec = durationSec > 0 ? durationSec : currentTrack.durationSec;
   const progressPct =
@@ -193,7 +214,7 @@ export function FullscreenLyrics({
         </div>
       </div>
 
-      <div className="fs-lyrics-grid">
+      <div className={`fs-lyrics-grid ${drawerOpen ? "fs-lyrics-grid--with-drawer" : ""}`}>
         <section
           className="fs-lyrics-track-card"
           onPointerMove={handleLiquidPointerMove}
@@ -214,9 +235,9 @@ export function FullscreenLyrics({
           </div>
 
           <div className="fs-lyrics-meta-row">
-            <div style={{ minWidth: 0 }}>
-              <h1 className="fs-lyrics-title">{currentTrack.title}</h1>
-              <div className="fs-lyrics-artist">{currentTrack.artist}</div>
+            <div style={{ flex: "1 1 auto", minWidth: 0 }}>
+              <MarqueeText as="h1" text={currentTrack.title} className="fs-lyrics-title" />
+              <MarqueeText text={currentTrack.artist} className="fs-lyrics-artist" />
             </div>
 
             <button
@@ -363,7 +384,195 @@ export function FullscreenLyrics({
             </div>
           )}
         </section>
+
+        {drawerOpen && (
+          <aside className="fs-queue-drawer" aria-label="Lista de reproducción">
+            <div className="fs-queue-drawer__head">
+              <div className="segmented-tabs" role="tablist" aria-label="Cola y lista">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={drawerTab === "queue"}
+                  className={`segmented-tab ${
+                    drawerTab === "queue" ? "segmented-tab--active" : ""
+                  }`}
+                  onClick={() => setDrawerTab("queue")}
+                >
+                  Cola ({queue.length})
+                </button>
+                {playlistTracks.length > 0 && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={drawerTab === "playlist"}
+                    className={`segmented-tab ${
+                      drawerTab === "playlist" ? "segmented-tab--active" : ""
+                    }`}
+                    onClick={() => setDrawerTab("playlist")}
+                  >
+                    Lista
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className="circle-btn"
+                title="Ocultar lista"
+                aria-label="Ocultar lista"
+                onClick={() => setDrawerOpen(false)}
+              >
+                <span className="material-symbol" style={{ fontSize: 18 }}>
+                  chevron_right
+                </span>
+              </button>
+            </div>
+
+            {drawerTab === "playlist" && playlistTracks.length > 0 ? (
+              <>
+                {playlistTitle && (
+                  <div className="fs-queue-drawer__sub">{playlistTitle}</div>
+                )}
+                <div className="fs-queue-drawer__list scroller">
+                  {playlistTracks.map((track, idx) => {
+                    const isCurrent = track.id === currentTrack.id;
+                    return (
+                      <button
+                        key={`${track.id}-${idx}`}
+                        type="button"
+                        className={`fs-queue-drawer__row ${
+                          isCurrent ? "fs-queue-drawer__row--active" : ""
+                        }`}
+                        onClick={() =>
+                          onSelectPlaylistTrack
+                            ? onSelectPlaylistTrack(track, playlistTracks, idx)
+                            : onSelectQueueTrack(track, idx)
+                        }
+                      >
+                        <div
+                          className="queue-item__cover"
+                          style={{ background: track.coverGradient }}
+                        >
+                          {track.thumbnailUrl && (
+                            <img
+                              src={track.thumbnailUrl}
+                              alt=""
+                              className="cover-img"
+                              referrerPolicy="no-referrer"
+                            />
+                          )}
+                        </div>
+                        <div className="queue-item__meta">
+                          <div className="queue-item__title">{track.title}</div>
+                          <div className="queue-item__artist">{track.artist}</div>
+                        </div>
+                        {track.durationSec > 0 && (
+                          <span className="queue-item__duration">
+                            {formatTime(track.durationSec)}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="fs-queue-drawer__list scroller">
+                  {queue.length === 0 ? (
+                    <div className="panel-empty-hint">
+                      <span className="material-symbol" style={{ fontSize: 22 }}>
+                        queue_music
+                      </span>
+                      <span>La cola de reproducción está vacía.</span>
+                    </div>
+                  ) : (
+                    queue.map((track, idx) => {
+                      const hasValidIdx =
+                        currentQueueIndex >= 0 && currentQueueIndex < queue.length;
+                      const isCurrent = hasValidIdx
+                        ? idx === currentQueueIndex
+                        : track.id === currentTrack.id;
+                      return (
+                        <button
+                          key={`${track.id}-${idx}`}
+                          type="button"
+                          className={`fs-queue-drawer__row ${
+                            isCurrent ? "fs-queue-drawer__row--active" : ""
+                          }`}
+                          onClick={() => onSelectQueueTrack(track, idx)}
+                        >
+                          <div
+                            className="queue-item__cover"
+                            style={{ background: track.coverGradient }}
+                          >
+                            {track.thumbnailUrl && (
+                              <img
+                                src={track.thumbnailUrl}
+                                alt=""
+                                className="cover-img"
+                                referrerPolicy="no-referrer"
+                              />
+                            )}
+                          </div>
+                          <div className="queue-item__meta">
+                            <div className="queue-item__title">{track.title}</div>
+                            <div className="queue-item__artist">{track.artist}</div>
+                          </div>
+                          {track.durationSec > 0 && (
+                            <span className="queue-item__duration">
+                              {formatTime(track.durationSec)}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="fs-queue-drawer__foot">
+                  <span>
+                    {queue.length === 1
+                      ? "1 pista en la cola"
+                      : `${queue.length} pistas en la cola`}
+                  </span>
+                  {queue.length > 0 && (
+                    <button
+                      type="button"
+                      className="queue-clear-btn"
+                      title="Vaciar cola de reproducción"
+                      onClick={onClearQueue}
+                    >
+                      <span className="material-symbol" style={{ fontSize: 15 }}>
+                        delete_sweep
+                      </span>
+                      <span>Limpiar</span>
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </aside>
+        )}
       </div>
+
+      {!drawerOpen && (
+        <button
+          type="button"
+          className="fs-queue-edge-tab"
+          title="Desplegar lista de reproducción"
+          aria-label="Desplegar lista de reproducción"
+          onClick={() => setDrawerOpen(true)}
+        >
+          <span className="material-symbol" style={{ fontSize: 18 }}>
+            chevron_left
+          </span>
+          <span className="material-symbol" style={{ fontSize: 17 }}>
+            queue_music
+          </span>
+          <span className="fs-queue-edge-tab__label">Lista</span>
+        </button>
+      )}
     </div>
   );
 }

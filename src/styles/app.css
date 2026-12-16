@@ -1670,8 +1670,18 @@ input:focus-visible {
 }
 
 .dock-meta {
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
   margin-right: 4px;
+}
+
+.dock-left-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  margin-left: auto;
 }
 
 .dock-title {
@@ -3402,6 +3412,175 @@ input:focus-visible {
   opacity: var(--lg-o, 0);
   transition: opacity 0.25s ease;
   pointer-events: none;
+}
+
+/* Barrido horizontal en títulos largos */
+.marquee-wrap {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.marquee-wrap--active {
+  text-overflow: clip;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 6px, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0, #000 6px, #000 calc(100% - 14px), transparent 100%);
+}
+
+.marquee-content {
+  display: inline-block;
+  white-space: nowrap;
+  will-change: transform;
+}
+
+.marquee-wrap--active .marquee-content {
+  animation: soniqMarqueeSweep var(--marquee-duration, 10s) ease-in-out infinite;
+}
+
+.marquee-wrap--active:hover .marquee-content {
+  animation-play-state: paused;
+}
+
+@keyframes soniqMarqueeSweep {
+  0%,
+  16% {
+    transform: translateX(0);
+  }
+  48%,
+  64% {
+    transform: translateX(var(--marquee-shift, -40px));
+  }
+  92%,
+  100% {
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marquee-wrap--active .marquee-content {
+    animation: none;
+  }
+}
+
+/* Panel desplegable de cola/lista en letras pantalla completa */
+.fs-lyrics-grid--with-drawer {
+  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr) 336px;
+  gap: 28px;
+  padding: 12px 32px 36px;
+}
+
+.fs-queue-edge-tab {
+  position: fixed;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 6;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 10px;
+  border-radius: 16px 0 0 16px;
+  background: rgba(20, 24, 34, 0.64);
+  backdrop-filter: blur(24px);
+  border: 1px solid var(--border-glass);
+  border-right: none;
+  color: var(--text-secondary);
+  box-shadow: -8px 12px 30px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  transition: color 0.15s ease, background-color 0.15s ease, transform 0.15s ease, border-color 0.15s ease;
+}
+
+.fs-queue-edge-tab:hover {
+  color: var(--accent);
+  background: rgba(28, 33, 48, 0.82);
+  border-color: color-mix(in oklab, var(--accent) 55%, rgba(255, 255, 255, 0.18));
+  transform: translateY(-50%) translateX(-2px);
+}
+
+.fs-queue-edge-tab__label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+}
+
+.fs-queue-drawer {
+  height: 100%;
+  max-height: 76vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 24px;
+  background: rgba(20, 24, 34, 0.56);
+  backdrop-filter: blur(28px);
+  border: 1px solid var(--border-glass);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  min-height: 0;
+}
+
+.fs-queue-drawer__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fs-queue-drawer__sub {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 4px;
+}
+
+.fs-queue-drawer__list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 4px;
+}
+
+.fs-queue-drawer__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 12px;
+  text-align: left;
+  transition: background-color 0.15s ease;
+}
+
+.fs-queue-drawer__row:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.fs-queue-drawer__row--active {
+  background: color-mix(in oklab, var(--accent) 20%, rgba(255, 255, 255, 0.06));
+  border: 1px solid color-mix(in oklab, var(--accent) 42%, transparent);
+}
+
+.fs-queue-drawer__row--active .queue-item__title {
+  color: var(--accent);
+}
+
+.fs-queue-drawer__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 

@@ -3,6 +3,7 @@ import {
   handleLiquidPointerLeave,
   handleLiquidPointerMove,
 } from "../utils/liquidSpecular";
+import { MarqueeText } from "./MarqueeText";
 
 interface PlayerDockProps {
   currentTrack: Track;
@@ -105,37 +106,39 @@ export function PlayerDock({
         </button>
 
         <div className="dock-meta">
-          <div className="dock-title">{currentTrack.title}</div>
-          <div className="dock-artist">{currentTrack.artist}</div>
+          <MarqueeText text={currentTrack.title} className="dock-title" />
+          <MarqueeText text={currentTrack.artist} className="dock-artist" />
         </div>
 
-        <button
-          type="button"
-          className={`dock-like-btn ${isLiked ? "dock-like-btn--active" : ""}`}
-          aria-label={isLiked ? "Quitar de Me gusta" : "Guardar en Me gusta"}
-          title={isLiked ? "Quitar de Me gusta" : "Guardar en Me gusta"}
-          onClick={onToggleLike}
-        >
-          <span
-            className={`material-symbol ${isLiked ? "material-symbol--filled" : ""}`}
-            style={{ fontSize: 18 }}
+        <div className="dock-left-actions">
+          <button
+            type="button"
+            className={`dock-like-btn ${isLiked ? "dock-like-btn--active" : ""}`}
+            aria-label={isLiked ? "Quitar de Me gusta" : "Guardar en Me gusta"}
+            title={isLiked ? "Quitar de Me gusta" : "Guardar en Me gusta"}
+            onClick={onToggleLike}
           >
-            favorite
-          </span>
-        </button>
+            <span
+              className={`material-symbol ${isLiked ? "material-symbol--filled" : ""}`}
+              style={{ fontSize: 18 }}
+            >
+              favorite
+            </span>
+          </button>
 
-        <button
-          type="button"
-          className={`dock-expand-btn ${expandedPlayerOpen ? "dock-expand-btn--active" : ""}`}
-          title={expandedPlayerOpen ? "Contraer reproductor" : "Reproductor en grande"}
-          aria-label={expandedPlayerOpen ? "Contraer reproductor" : "Reproductor en grande"}
-          aria-pressed={expandedPlayerOpen}
-          onClick={onToggleExpandedPlayer}
-        >
-          <span className="material-symbol" style={{ fontSize: 16 }}>
-            {expandedPlayerOpen ? "close_fullscreen" : "open_in_full"}
-          </span>
-        </button>
+          <button
+            type="button"
+            className={`dock-expand-btn ${expandedPlayerOpen ? "dock-expand-btn--active" : ""}`}
+            title={expandedPlayerOpen ? "Contraer reproductor" : "Reproductor en grande"}
+            aria-label={expandedPlayerOpen ? "Contraer reproductor" : "Reproductor en grande"}
+            aria-pressed={expandedPlayerOpen}
+            onClick={onToggleExpandedPlayer}
+          >
+            <span className="material-symbol" style={{ fontSize: 16 }}>
+              {expandedPlayerOpen ? "close_fullscreen" : "open_in_full"}
+            </span>
+          </button>
+        </div>
       </div>
 
       <div className="dock-center">

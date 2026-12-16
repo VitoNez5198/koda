@@ -2051,6 +2051,10 @@ export function App() {
           lyricsSource={lyricsSource}
           lyricsLoading={lyricsLoading}
           lyricOffsetSec={currentLyricOffset}
+          queue={queue}
+          currentQueueIndex={queueIndex}
+          playlistTitle={expandedPlaylistTitle}
+          playlistTracks={expandedPlaylistTracks}
           onChangeOffset={handleChangeLyricOffset}
           onResetOffset={handleResetLyricOffset}
           onClose={() => setLyricsFullscreenOpen(false)}
@@ -2059,6 +2063,17 @@ export function App() {
           onNext={handleNext}
           onSeek={handleSeek}
           onToggleLike={() => handleToggleLike(currentTrack)}
+          onSelectQueueTrack={(track, idx) =>
+            void startTrackPlayback(track, { queueIndex: idx })
+          }
+          onSelectPlaylistTrack={(track, contextTracks, idx) =>
+            void startTrackPlayback(track, {
+              contextQueue: contextTracks,
+              queueIndex: idx,
+              mode: "collection",
+            })
+          }
+          onClearQueue={handleClearQueue}
         />
       )}
 
