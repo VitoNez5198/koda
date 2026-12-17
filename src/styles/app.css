@@ -4670,9 +4670,7 @@ input:focus-visible {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: center 12%;
-  transform: scale(1.26);
-  transform-origin: 54% 12%;
+  object-position: center 28%;
   filter: saturate(1.06);
 }
 
@@ -4680,8 +4678,8 @@ input:focus-visible {
   position: absolute;
   inset: 0;
   background:
-    linear-gradient(180deg, rgba(12, 15, 24, 0.08) 0%, rgba(12, 15, 24, 0.44) 56%, rgba(11, 14, 22, 0.95) 100%),
-    linear-gradient(90deg, rgba(11, 14, 22, 0.95) 0%, rgba(11, 14, 22, 0.62) 28%, rgba(11, 14, 22, 0.16) 54%, rgba(11, 14, 22, 0.14) 72%, rgba(11, 14, 22, 0.64) 88%, rgba(11, 14, 22, 0.95) 100%);
+    linear-gradient(180deg, rgba(11, 14, 22, 0.34) 0%, rgba(11, 14, 22, 0.05) 22%, rgba(12, 15, 24, 0.44) 60%, rgba(11, 14, 22, 0.95) 100%),
+    linear-gradient(90deg, rgba(11, 14, 22, 0.94) 0%, rgba(11, 14, 22, 0.58) 30%, rgba(11, 14, 22, 0.14) 56%, rgba(11, 14, 22, 0.12) 74%, rgba(11, 14, 22, 0.62) 90%, rgba(11, 14, 22, 0.94) 100%);
 }
 
 .artist-hero__content {

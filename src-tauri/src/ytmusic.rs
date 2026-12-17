@@ -415,7 +415,7 @@ fn extract_banner_thumbnail(val: &Value) -> Option<String> {
             let tail = &normalized[slash_idx..];
             if let Some(eq_rel) = tail.find("=w").or_else(|| tail.find("=s")) {
                 let prefix = &normalized[..slash_idx + eq_rel];
-                return Some(format!("{prefix}=w1600-l90-rj"));
+                return Some(format!("{prefix}=w1920-h800-p-l90-rj"));
             }
         }
     }
@@ -4512,12 +4512,26 @@ struct RelatedArtistCandidate {
     first_seen_idx: usize,
 }
 
+fn normalized_audience_score(subtitle: &str) -> u128 {
+    let raw = parse_play_count_score(subtitle) as u128;
+    if raw == 0 {
+        return 0;
+    }
+    let lower = subtitle.to_ascii_lowercase();
+    if lower.contains("suscriptor") || lower.contains("subscriber") {
+        raw.saturating_mul(25) / 10
+    } else {
+        raw
+    }
+}
+
 fn rank_related_artists(
     primary: Vec<YtmArtistCard>,
     secondary: Vec<YtmArtistCard>,
     radio_peers: Vec<(YtmArtistCard, u32)>,
     self_browse_id: &str,
     self_name: &str,
+    self_audience: u64,
 ) -> Vec<YtmArtistCard> {
     let norm_self_id = normalize_browse_id(self_browse_id);
     let self_key = normalize_artist_key(self_name);
@@ -4553,6 +4567,20 @@ fn rank_related_artists(
             entry.in_secondary |= in_secondary;
             entry.radio_hits = entry.radio_hits.saturating_add(hits);
 
+            let cur_norm = normalized_audience_score(&entry.card.subtitle);
+            let new_norm = normalized_audience_score(&card.subtitle);
+            if new_norm > cur_norm && !card.title.trim().is_empty() {
+                entry.card.browse_id = bid.clone();
+                entry.card.id = bid.clone();
+                entry.card.title = card.title;
+                entry.card.subtitle = card.subtitle;
+                if card.thumbnail_url.is_some() {
+                    entry.card.thumbnail_url = card.thumbnail_url;
+                }
+                by_browse_id.insert(bid, idx);
+                return;
+            }
+
             if entry.card.title.trim().is_empty() && !card.title.trim().is_empty() {
                 entry.card.title = card.title;
             }
@@ -4560,9 +4588,9 @@ fn rank_related_artists(
                 entry.card.thumbnail_url = card.thumbnail_url;
             }
 
-            let cur_score = parse_play_count_score(&entry.card.subtitle);
-            let new_score = parse_play_count_score(&card.subtitle);
-            if new_score > cur_score
+            let cur_raw = parse_play_count_score(&entry.card.subtitle);
+            let new_raw = parse_play_count_score(&card.subtitle);
+            if new_raw > cur_raw
                 || (entry.card.subtitle.trim().is_empty() && !card.subtitle.trim().is_empty())
             {
                 entry.card.subtitle = card.subtitle;
@@ -4598,9 +4626,19 @@ fn rank_related_artists(
         ingest(card, false, false, hits);
     }
 
+    if self_audience >= 5_000_000 {
+        let major_count = entries
+            .iter()
+            .filter(|e| parse_play_count_score(&e.card.subtitle) >= 1_000_000)
+            .count();
+        if major_count >= 6 {
+            entries.retain(|e| parse_play_count_score(&e.card.subtitle) >= 1_000_000);
+        }
+    }
+
     entries.sort_by(|a, b| {
         let score_of = |e: &RelatedArtistCandidate| {
-            let audience = parse_play_count_score(&e.card.subtitle) as u128;
+            let audience = normalized_audience_score(&e.card.subtitle);
             let weight: u128 = if e.in_primary && (e.in_secondary || e.radio_hits > 0) {
                 16
             } else if !e.in_primary && e.in_secondary && e.radio_hits > 0 {
@@ -4625,7 +4663,7 @@ fn rank_related_artists(
         score_of(b).cmp(&score_of(a))
     });
 
-    entries.into_iter().take(24).map(|e| e.card).collect()
+    entries.into_iter().take(16).map(|e| e.card).collect()
 }
 
 async fn fetch_browse_optional(
@@ -4769,12 +4807,25 @@ async fn enrich_artist_related_shelves(app: &AppHandle, page: &mut YtmArtistPage
         }
     }
 
+    let self_audience = page
+        .monthly_listeners
+        .as_deref()
+        .map(parse_play_count_score)
+        .unwrap_or(0)
+        .max(
+            page.subscribers
+                .as_deref()
+                .map(parse_play_count_score)
+                .unwrap_or(0),
+        );
+
     let ranked = rank_related_artists(
         primary_items,
         secondary_items,
         radio_peers,
         &page.browse_id,
         &page.name,
+        self_audience,
     );
 
     if ranked.is_empty() {
@@ -5785,7 +5836,7 @@ mod tests {
         assert_eq!(page.name, "TWICE");
         assert_eq!(page.monthly_listeners.as_deref(), Some("Público mensual: 115 M usuarios"));
         assert_eq!(page.subscribers.as_deref(), Some("19.6 M"));
-        assert!(page.banner_url.as_deref().unwrap_or("").contains("w1600-l90-rj"));
+        assert!(page.banner_url.as_deref().unwrap_or("").contains("w1920-h800-p-l90-rj"));
         assert_eq!(page.top_songs.len(), 1);
         assert_eq!(page.top_songs[0].play_count_text.as_deref(), Some("1373 M reproducciones"));
         assert!(page.top_songs[0].play_count_score > 0);
@@ -5856,8 +5907,64 @@ mod tests {
         ];
         let radio = vec![(mk("UC_bp", "BLACKPINK", ""), 2)];
 
-        let ranked = rank_related_artists(primary, secondary, radio, "UC_twice", "TWICE");
+        let ranked = rank_related_artists(
+            primary,
+            secondary,
+            radio,
+            "UC_twice",
+            "TWICE",
+            115_000_000,
+        );
         let names: Vec<&str> = ranked.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(names, vec!["BLACKPINK", "aespa", "NMIXX", "EVERGLOW"]);
+    }
+
+    #[test]
+    fn filters_small_related_artists_for_major_artist_and_prefers_official_duplicate() {
+        let mk = |bid: &str, name: &str, sub: &str| YtmArtistCard {
+            id: bid.to_string(),
+            browse_id: bid.to_string(),
+            title: name.to_string(),
+            subtitle: sub.to_string(),
+            category: "artist".to_string(),
+            thumbnail_url: None,
+            year: None,
+        };
+
+        let primary = vec![
+            mk("UC_arc_fake", "Arcángel", "3,62 K suscriptores"),
+            mk("UC_luian", "DJ Luian", "661 K suscriptores"),
+            mk("UC_verdad", "La Verdad", "994 suscriptores"),
+            mk("UC_jhayco", "Jhayco", "30,5 M usuarios mensuales"),
+            mk("UC_ozuna", "Ozuna", "38,4 M de suscriptores"),
+            mk("UC_tainy", "Tainy", "23,2 M usuarios mensuales"),
+            mk("UC_mora", "Mora", "3,37 M usuarios mensuales"),
+        ];
+        let secondary = vec![
+            mk("UC_rauw", "Rauw Alejandro", "15,5 M de suscriptores"),
+            mk("UC_arc_official", "Arcangel", "46,4 M usuarios mensuales"),
+            mk("UC_jbalvin", "J Balvin", "35,3 M de suscriptores"),
+        ];
+
+        let ranked = rank_related_artists(
+            primary,
+            secondary,
+            Vec::new(),
+            "UC_bad_bunny",
+            "Bad Bunny",
+            90_000_000,
+        );
+        let names: Vec<&str> = ranked.iter().map(|c| c.title.as_str()).collect();
+        assert!(!names.contains(&"DJ Luian"));
+        assert!(!names.contains(&"La Verdad"));
+        let arc_idx = ranked
+            .iter()
+            .position(|c| c.browse_id == "UC_arc_official")
+            .expect("should keep official Arcangel");
+        assert!(ranked.iter().all(|c| c.browse_id != "UC_arc_fake"));
+        let ozuna_idx = names.iter().position(|&n| n == "Ozuna").unwrap();
+        let jhayco_idx = names.iter().position(|&n| n == "Jhayco").unwrap();
+        assert!(ozuna_idx < jhayco_idx);
+        assert!(arc_idx < jhayco_idx);
     }
 }
