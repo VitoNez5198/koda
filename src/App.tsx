@@ -94,6 +94,51 @@ const VALID_LIBRARY_SORTS: LibrarySort[] = [
   "tracks",
 ];
 
+interface NavEntry {
+  key: string;
+  expandedPlayerOpen: boolean;
+  searchQuery: string;
+  searchFilter: SearchFilter;
+  activePlaylistId: string | null;
+  activeBrowseItem: PlaylistItem | null;
+  expandedShelf: HomeShelf | null;
+}
+
+const HOME_NAV_ENTRY: NavEntry = {
+  key: "home",
+  expandedPlayerOpen: false,
+  searchQuery: "",
+  searchFilter: "all",
+  activePlaylistId: null,
+  activeBrowseItem: null,
+  expandedShelf: null,
+};
+
+function buildNavKey(state: {
+  expandedPlayerOpen: boolean;
+  searchQuery: string;
+  searchFilter: SearchFilter;
+  activeBrowseItem: PlaylistItem | null;
+  activePlaylistId: string | null;
+  expandedShelf: HomeShelf | null;
+}): string {
+  if (state.expandedPlayerOpen) return "expanded";
+  const trimmedQuery = state.searchQuery.trim();
+  if (trimmedQuery.length > 0) {
+    return `search::${state.searchFilter}::${trimmedQuery.toLowerCase()}`;
+  }
+  if (state.activeBrowseItem) {
+    return `browse::${state.activeBrowseItem.browseId || state.activeBrowseItem.id}`;
+  }
+  if (state.activePlaylistId) {
+    return `playlist::${state.activePlaylistId}`;
+  }
+  if (state.expandedShelf) {
+    return `shelf::${state.expandedShelf.id}`;
+  }
+  return "home";
+}
+
 interface PlayHistoryEntry {
   track: Track;
   plays: number;
@@ -256,6 +301,14 @@ export function App() {
   const [lyricsFullscreenOpen, setLyricsFullscreenOpen] = useState<boolean>(false);
   const [expandedPlayerOpen, setExpandedPlayerOpen] = useState<boolean>(false);
   const [lyricOffsets, setLyricOffsets] = useState<Record<string, number>>({});
+
+  const [navHistory, setNavHistory] = useState<NavEntry[]>([HOME_NAV_ENTRY]);
+  const [navIndex, setNavIndex] = useState<number>(0);
+  const isRestoringNavRef = useRef<boolean>(false);
+  const navHistoryRef = useRef<NavEntry[]>([HOME_NAV_ENTRY]);
+  const navIndexRef = useRef<number>(0);
+  navHistoryRef.current = navHistory;
+  navIndexRef.current = navIndex;
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [playlistContextMenu, setPlaylistContextMenu] =
@@ -613,6 +666,9 @@ export function App() {
     setExpandedShelf(null);
     setActivePlaylistId(null);
     setActiveBrowseItem(null);
+    isRestoringNavRef.current = true;
+    setNavHistory([HOME_NAV_ENTRY]);
+    setNavIndex(0);
   }, []);
 
   useEffect(() => {
@@ -1536,7 +1592,6 @@ export function App() {
     explicitName?: string,
   ) => {
     setInfoModalTrack(null);
-    setExpandedPlayerOpen(false);
     const key = track.videoId || track.id;
     let info: YtmTrackInfo | null = trackInfoCacheRef.current[key] ?? null;
     let browseId = explicitBrowseId || track.artistBrowseId || info?.artistBrowseId || undefined;
@@ -1570,6 +1625,7 @@ export function App() {
     }
 
     if (artistTitle && artistTitle !== "YouTube Music") {
+      setExpandedPlayerOpen(false);
       setActivePlaylistId(null);
       setActiveBrowseItem(null);
       setExpandedShelf(null);
@@ -1587,7 +1643,6 @@ export function App() {
     explicitName?: string,
   ) => {
     setInfoModalTrack(null);
-    setExpandedPlayerOpen(false);
     const key = track.videoId || track.id;
     let info: YtmTrackInfo | null = trackInfoCacheRef.current[key] ?? null;
     let browseId = explicitBrowseId || track.albumBrowseId || info?.albumBrowseId || undefined;
@@ -1617,6 +1672,7 @@ export function App() {
     }
 
     if (albumTitle) {
+      setExpandedPlayerOpen(false);
       setActivePlaylistId(null);
       setActiveBrowseItem(null);
       setExpandedShelf(null);
@@ -2028,12 +2084,153 @@ export function App() {
     });
   };
 
+  useEffect(() => {
+    if (isRestoringNavRef.current) {
+      isRestoringNavRef.current = false;
+      return;
+    }
+
+    const key = buildNavKey({
+      expandedPlayerOpen,
+      searchQuery,
+      searchFilter,
+      activeBrowseItem,
+      activePlaylistId,
+      expandedShelf,
+    });
+    const nextEntry: NavEntry = {
+      key,
+      expandedPlayerOpen,
+      searchQuery,
+      searchFilter,
+      activePlaylistId,
+      activeBrowseItem,
+      expandedShelf,
+    };
+
+    const currHistory = navHistoryRef.current;
+    const currIdx = navIndexRef.current;
+    const curr = currHistory[currIdx];
+
+    if (curr && curr.key === key) {
+      if (
+        curr.activeBrowseItem !== activeBrowseItem ||
+        curr.expandedShelf !== expandedShelf
+      ) {
+        const updated = [...currHistory];
+        updated[currIdx] = nextEntry;
+        setNavHistory(updated);
+      }
+      return;
+    }
+
+    if (curr && curr.key.startsWith("search::") && key.startsWith("search::")) {
+      const updated = currHistory.slice(0, currIdx + 1);
+      updated[currIdx] = nextEntry;
+      setNavHistory(updated);
+      return;
+    }
+
+    const truncated = currHistory.slice(0, currIdx + 1);
+    const appended = [...truncated, nextEntry];
+    const maxEntries = 40;
+    const trimmed =
+      appended.length > maxEntries
+        ? appended.slice(appended.length - maxEntries)
+        : appended;
+    setNavHistory(trimmed);
+    setNavIndex(trimmed.length - 1);
+  }, [
+    expandedPlayerOpen,
+    searchQuery,
+    searchFilter,
+    activePlaylistId,
+    activeBrowseItem,
+    expandedShelf,
+  ]);
+
+  const restoreNavEntry = useCallback((entry: NavEntry) => {
+    isRestoringNavRef.current = true;
+    setContextMenu(null);
+    setPlaylistContextMenu(null);
+    setInfoModalTrack(null);
+    setExpandedPlayerOpen(entry.expandedPlayerOpen);
+    setSearchQuery(entry.searchQuery);
+    setSearchFilter(entry.searchFilter);
+    setActivePlaylistId(entry.activePlaylistId);
+    setActiveBrowseItem(entry.activeBrowseItem);
+    setExpandedShelf(entry.expandedShelf);
+  }, []);
+
+  const handleNavBack = useCallback(() => {
+    if (navIndexRef.current <= 0) return;
+    const targetIdx = navIndexRef.current - 1;
+    const target = navHistoryRef.current[targetIdx];
+    if (!target) return;
+    setNavIndex(targetIdx);
+    restoreNavEntry(target);
+  }, [restoreNavEntry]);
+
+  const handleNavForward = useCallback(() => {
+    if (navIndexRef.current >= navHistoryRef.current.length - 1) return;
+    const targetIdx = navIndexRef.current + 1;
+    const target = navHistoryRef.current[targetIdx];
+    if (!target) return;
+    setNavIndex(targetIdx);
+    restoreNavEntry(target);
+  }, [restoreNavEntry]);
+
+  const handleCloseExpandedPlayer = useCallback(() => {
+    const idx = navIndexRef.current;
+    if (idx > 0 && !navHistoryRef.current[idx - 1]?.expandedPlayerOpen) {
+      handleNavBack();
+      return;
+    }
+    setExpandedPlayerOpen(false);
+  }, [handleNavBack]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (lyricsFullscreenOpen) return;
+      if (event.altKey && event.key === "ArrowLeft") {
+        if (navIndexRef.current > 0) {
+          event.preventDefault();
+          handleNavBack();
+        }
+      } else if (event.altKey && event.key === "ArrowRight") {
+        if (navIndexRef.current < navHistoryRef.current.length - 1) {
+          event.preventDefault();
+          handleNavForward();
+        }
+      }
+    };
+
+    const handleMouseUp = (event: MouseEvent) => {
+      if (lyricsFullscreenOpen) return;
+      if (event.button === 3) {
+        if (navIndexRef.current > 0) {
+          event.preventDefault();
+          handleNavBack();
+        }
+      } else if (event.button === 4) {
+        if (navIndexRef.current < navHistoryRef.current.length - 1) {
+          event.preventDefault();
+          handleNavForward();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("mouseup", handleMouseUp);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("mouseup", handleMouseUp);
+    };
+  }, [lyricsFullscreenOpen, handleNavBack, handleNavForward]);
+
   const isSearching = searchQuery.trim().length > 0;
-  const canGoBack =
-    isSearching ||
-    selectedPlaylist !== null ||
-    expandedShelf !== null ||
-    expandedPlayerOpen;
+  const canGoBack = navIndex > 0;
+  const canGoForward = navIndex < navHistory.length - 1;
   const activeMenuTrackId = contextMenu?.track.id ?? null;
 
   const quickPicksTracks = useMemo(() => {
@@ -2175,20 +2372,9 @@ export function App() {
               setActiveBrowseItem(null);
             }}
             canGoBack={canGoBack}
-            canGoForward={false}
-            onBack={() => {
-              if (expandedPlayerOpen) {
-                setExpandedPlayerOpen(false);
-              } else if (isSearching) {
-                setSearchQuery("");
-              } else if (selectedPlaylist !== null) {
-                setActivePlaylistId(null);
-                setActiveBrowseItem(null);
-              } else {
-                setExpandedShelf(null);
-              }
-            }}
-            onForward={() => {}}
+            canGoForward={canGoForward}
+            onBack={handleNavBack}
+            onForward={handleNavForward}
             theme={theme}
             onSelectPreset={handleSelectPreset}
             onCustomAccent={handleCustomAccent}
@@ -2248,7 +2434,7 @@ export function App() {
             qualityLabel={qualityLabel}
             trackInfo={trackInfoById[currentTrack.videoId || currentTrack.id] ?? null}
             trackInfoLoading={trackInfoLoadingId === (currentTrack.videoId || currentTrack.id)}
-            onClose={() => setExpandedPlayerOpen(false)}
+            onClose={handleCloseExpandedPlayer}
             onSeek={handleSeek}
             onChangeOffset={handleChangeLyricOffset}
             onResetOffset={handleResetLyricOffset}
@@ -2399,7 +2585,13 @@ export function App() {
         onToggleShuffle={handleToggleShuffle}
         onToggleRepeat={() => setRepeat((prev) => !prev)}
         onToggleLike={() => handleToggleLike(currentTrack)}
-        onToggleExpandedPlayer={() => setExpandedPlayerOpen((prev) => !prev)}
+        onToggleExpandedPlayer={() => {
+          if (expandedPlayerOpen) {
+            handleCloseExpandedPlayer();
+          } else {
+            setExpandedPlayerOpen(true);
+          }
+        }}
         onOpenFullscreenLyrics={() => setLyricsFullscreenOpen(true)}
       />
 

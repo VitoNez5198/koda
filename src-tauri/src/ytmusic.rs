@@ -1198,6 +1198,79 @@ pub async fn get_ytm_playlist_tracks(
         .and_then(|h| h.get("thumbnail"))
         .and_then(extract_best_thumbnail);
 
+    let (header_artist_name, header_artist_browse_id) = {
+        let mut artist_name: Option<String> = None;
+        let mut artist_bid: Option<String> = None;
+
+        if let Some(runs) = header
+            .and_then(|h| h.get("straplineTextOne").or_else(|| h.get("subtitle")))
+            .and_then(|v| v.get("runs"))
+            .and_then(|r| r.as_array())
+        {
+            for run in runs {
+                if let Some(nav) = run.get("navigationEndpoint") {
+                    if extract_page_type(nav) == Some("MUSIC_PAGE_TYPE_ARTIST") {
+                        if let Some(text) = run.get("text").and_then(|t| t.as_str()) {
+                            let trimmed = text.trim();
+                            if !trimmed.is_empty() && artist_name.is_none() {
+                                artist_name = Some(trimmed.to_string());
+                            }
+                        }
+                        if artist_bid.is_none() {
+                            artist_bid = nav
+                                .get("browseEndpoint")
+                                .and_then(|b| b.get("browseId"))
+                                .and_then(|id| id.as_str())
+                                .map(normalize_browse_id)
+                                .filter(|id| !id.is_empty());
+                        }
+                    }
+                }
+            }
+        }
+
+        if artist_name.is_none() {
+            if let Some(strap_text) = header
+                .and_then(|h| h.get("straplineTextOne"))
+                .and_then(extract_runs_text)
+            {
+                let trimmed = strap_text.trim();
+                if !trimmed.is_empty() && trimmed != "YouTube Music" {
+                    artist_name = Some(trimmed.to_string());
+                }
+            }
+        }
+
+        if artist_name.is_none() && normalized.starts_with("UC") {
+            artist_name = Some(title.clone());
+            artist_bid = Some(normalized.clone());
+        }
+
+        (artist_name, artist_bid)
+    };
+
+    let is_album_browse =
+        normalized.starts_with("MPREb_") || normalized.starts_with("OLAK5uy_");
+
+    let enrich_collection_track = |track: &mut YtmTrack| {
+        if (track.artist.is_empty() || track.artist == "YouTube Music")
+            && header_artist_name.is_some()
+        {
+            track.artist = header_artist_name.clone().unwrap_or_default();
+        }
+        if track.artist_browse_id.is_none() && header_artist_browse_id.is_some() {
+            track.artist_browse_id = header_artist_browse_id.clone();
+        }
+        if is_album_browse {
+            if track.album.is_empty() {
+                track.album = title.clone();
+            }
+            if track.album_browse_id.is_none() {
+                track.album_browse_id = Some(normalized.clone());
+            }
+        }
+    };
+
     let mut tracks = Vec::new();
     let mut seen_vids = HashSet::new();
     let mut list_items = Vec::new();
@@ -1208,6 +1281,7 @@ pub async fn get_ytm_playlist_tracks(
             if track.thumbnail_url.is_none() {
                 track.thumbnail_url = thumbnail_url.clone();
             }
+            enrich_collection_track(&mut track);
             if seen_vids.insert(track.video_id.clone()) {
                 tracks.push(track);
             }
@@ -1239,6 +1313,7 @@ pub async fn get_ytm_playlist_tracks(
                         if track.thumbnail_url.is_none() {
                             track.thumbnail_url = thumbnail_url.clone();
                         }
+                        enrich_collection_track(&mut track);
                         if seen_vids.insert(track.video_id.clone()) {
                             tracks.push(track);
                             if tracks.len() >= 25 {
