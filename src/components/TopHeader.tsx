@@ -144,7 +144,11 @@ export function TopHeader({
       onPointerLeave={handleLiquidPointerLeave}
     >
       <div className="header-left" data-tauri-drag-region>
-        <div className="brand-mark" data-tauri-drag-region>
+        <div
+          className="brand-mark"
+          title={`Koda v${appVersion}`}
+          data-tauri-drag-region
+        >
           <KodaMark size={26} className="brand-mark-svg" />
           <span className="brand-name">Koda</span>
         </div>

@@ -417,7 +417,7 @@ export function App() {
     useState<PlaylistContextMenuState | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  const [appVersion, setAppVersion] = useState<string>("0.2.0");
+  const [appVersion, setAppVersion] = useState<string>("0.2.1");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
   const [updatingApp, setUpdatingApp] = useState<boolean>(false);
@@ -1577,6 +1577,7 @@ export function App() {
       if (e.ctrlKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         searchInputRef.current?.focus();
+        searchInputRef.current?.select();
         return;
       }
 
@@ -2593,7 +2594,7 @@ export function App() {
       } else {
         setAvailableUpdate(null);
         if (!silent) {
-          showToast("Koda ya está actualizado");
+          showToast(`Koda v${appVersion} ya está actualizado`);
         }
       }
     } catch {
@@ -2603,7 +2604,7 @@ export function App() {
     } finally {
       setCheckingUpdate(false);
     }
-  }, [showToast]);
+  }, [appVersion, showToast]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
