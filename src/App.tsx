@@ -16,6 +16,7 @@ import { NowPlayingPanel } from "./components/NowPlayingPanel";
 import { PlayerDock } from "./components/PlayerDock";
 import { LibrarySort, PlaylistContextMenu } from "./components/PlaylistContextMenu";
 import { SearchView } from "./components/SearchView";
+import { SettingsModal } from "./components/SettingsModal";
 import { TopHeader, YtmAccount } from "./components/TopHeader";
 import { TrackContextMenu } from "./components/TrackContextMenu";
 import { TrackInfoCard } from "./components/TrackInfoCard";
@@ -320,7 +321,8 @@ export function App() {
   const bootSettings = bootStateRef.current.settings;
   const bootSession = bootStateRef.current.session;
 
-  const [appSettings] = useState<AppSettings>(bootSettings);
+  const [appSettings, setAppSettings] = useState<AppSettings>(bootSettings);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [theme, setTheme] = useState<ThemeSettings>(() => loadTheme());
   const [account, setAccount] = useState<YtmAccount>(GUEST_ACCOUNT);
   const [authChecked, setAuthChecked] = useState<boolean>(() => !isTauriRuntime());
@@ -1123,7 +1125,11 @@ export function App() {
       if (!forceYtDlp && track.videoId) {
         recordTrackPlay(track);
       }
-      if (options?.openExpanded && !lyricsFullscreenOpenRef.current) {
+      if (
+        options?.openExpanded &&
+        appSettingsRef.current.autoOpenExpanded &&
+        !lyricsFullscreenOpenRef.current
+      ) {
         setExpandedPlayerOpen(true);
       }
 
@@ -1923,6 +1929,32 @@ export function App() {
       ...prev,
       liquidGlass: !prev.liquidGlass,
     }));
+  };
+
+  const handleToggleDynamicBackdrop = () => {
+    setTheme((prev) => ({
+      ...prev,
+      dynamicBackdrop: !prev.dynamicBackdrop,
+    }));
+  };
+
+  const handleUpdateAppSettings = (patch: Partial<AppSettings>) => {
+    setAppSettings((prev) => {
+      const next: AppSettings = { ...prev, ...patch };
+      if (patch.startWithWindows === false) {
+        next.startMinimized = false;
+      }
+      if (patch.audioQuality && patch.audioQuality !== prev.audioQuality) {
+        streamCacheRef.current.clear();
+        standbyVideoIdRef.current = null;
+        if (!isPlaying) {
+          setQualityLabel(
+            patch.audioQuality === "128" ? "128 kbps AAC" : "256 kbps AAC",
+          );
+        }
+      }
+      return next;
+    });
   };
 
   const artistCacheRef = useRef<Record<string, YtmArtistPageDto>>({});
@@ -2857,7 +2889,7 @@ export function App() {
   }, [appVersion, showToast]);
 
   useEffect(() => {
-    if (!isTauriRuntime()) return;
+    if (!isTauriRuntime() || !appSettingsRef.current.autoCheckUpdates) return;
     const timer = window.setTimeout(() => {
       void handleCheckUpdates(true);
     }, 4000);
@@ -3066,14 +3098,11 @@ export function App() {
             canGoForward={canGoForward}
             onBack={handleNavBack}
             onForward={handleNavForward}
-            theme={theme}
-            onSelectPreset={handleSelectPreset}
-            onCustomAccent={handleCustomAccent}
-            onToggleLiquidGlass={handleToggleLiquidGlass}
             account={account}
             authError={authError}
             appVersion={appVersion}
             checkingUpdate={checkingUpdate}
+            onOpenSettings={() => setSettingsOpen(true)}
             onLoginGoogle={handleLoginGoogle}
             onLogout={handleLogout}
             onCheckUpdates={() => void handleCheckUpdates(false)}
@@ -3525,6 +3554,22 @@ export function App() {
         );
       })()}
         </>
+      )}
+
+      {settingsOpen && (
+        <SettingsModal
+          theme={theme}
+          settings={appSettings}
+          appVersion={appVersion}
+          checkingUpdate={checkingUpdate}
+          onSelectPreset={handleSelectPreset}
+          onCustomAccent={handleCustomAccent}
+          onToggleLiquidGlass={handleToggleLiquidGlass}
+          onToggleDynamicBackdrop={handleToggleDynamicBackdrop}
+          onUpdateSettings={handleUpdateAppSettings}
+          onCheckUpdates={() => void handleCheckUpdates(false)}
+          onClose={() => setSettingsOpen(false)}
+        />
       )}
 
       {availableUpdate && !updateDismissed && !lyricsFullscreenOpen && (

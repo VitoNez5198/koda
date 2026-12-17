@@ -2,9 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import backIcon from "../assets/icons/back.svg";
 import forwardIcon from "../assets/icons/forward.svg";
-import paletteIcon from "../assets/icons/palette.svg";
 import { KodaMark } from "./KodaMark";
-import { ACCENT_PRESETS, ThemeSettings } from "../data/theme";
 import {
   handleLiquidPointerLeave,
   handleLiquidPointerMove,
@@ -26,14 +24,11 @@ interface TopHeaderProps {
   canGoForward: boolean;
   onBack: () => void;
   onForward: () => void;
-  theme: ThemeSettings;
-  onSelectPreset: (presetId: string) => void;
-  onCustomAccent: (hex: string) => void;
-  onToggleLiquidGlass: () => void;
   account: YtmAccount;
   authError: string | null;
   appVersion: string;
   checkingUpdate: boolean;
+  onOpenSettings: () => void;
   onLoginGoogle: (forceChooseAccount: boolean) => void;
   onLogout: () => void;
   onCheckUpdates: () => void;
@@ -57,19 +52,15 @@ export function TopHeader({
   canGoForward,
   onBack,
   onForward,
-  theme,
-  onSelectPreset,
-  onCustomAccent,
-  onToggleLiquidGlass,
   account,
   authError,
   appVersion,
   checkingUpdate,
+  onOpenSettings,
   onLoginGoogle,
   onLogout,
   onCheckUpdates,
 }: TopHeaderProps) {
-  const [themeOpen, setThemeOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const rightAreaRef = useRef<HTMLDivElement | null>(null);
@@ -99,18 +90,16 @@ export function TopHeader({
   }, []);
 
   useEffect(() => {
-    if (!themeOpen && !profileOpen) return;
+    if (!profileOpen) return;
 
     const handleClickOutside = (event: MouseEvent) => {
       if (rightAreaRef.current && !rightAreaRef.current.contains(event.target as Node)) {
-        setThemeOpen(false);
         setProfileOpen(false);
       }
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setThemeOpen(false);
         setProfileOpen(false);
       }
     };
@@ -121,9 +110,8 @@ export function TopHeader({
       document.removeEventListener("mousedown", handleClickOutside);
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [themeOpen, profileOpen]);
+  }, [profileOpen]);
 
-  const activePreset = ACCENT_PRESETS.find((p) => p.id === theme.presetId);
   const displayName = account.connected ? account.name : "Iniciar sesión";
   const initial = (account.name || "K").slice(0, 1).toUpperCase();
 
@@ -218,25 +206,8 @@ export function TopHeader({
       <div className="header-right" ref={rightAreaRef}>
         <button
           type="button"
-          className={`theme-icon-btn ${themeOpen ? "theme-icon-btn--open" : ""}`}
-          title="Personalizar tema"
-          aria-label="Personalizar tema"
-          onClick={() => {
-            setProfileOpen(false);
-            setThemeOpen((prev) => !prev);
-          }}
-          aria-expanded={themeOpen}
-        >
-          <img src={paletteIcon} width={15} height={15} alt="" />
-        </button>
-
-        <button
-          type="button"
           className={`profile-pill ${profileOpen ? "profile-pill--open" : ""}`}
-          onClick={() => {
-            setThemeOpen(false);
-            setProfileOpen((prev) => !prev);
-          }}
+          onClick={() => setProfileOpen((prev) => !prev)}
           aria-expanded={profileOpen}
           aria-haspopup="menu"
         >
@@ -332,88 +303,6 @@ export function TopHeader({
           </button>
         </div>
 
-        {themeOpen && (
-          <div className="theme-popover" role="dialog" aria-label="Color de acento">
-            <div className="theme-popover__head">
-              <h3 className="theme-popover__title">Color de acento</h3>
-              <span className="theme-popover__tag">
-                {activePreset ? activePreset.name : theme.accent.toUpperCase()}
-              </span>
-            </div>
-
-            <div className="theme-grid">
-              {ACCENT_PRESETS.map((preset) => {
-                const isActive = theme.presetId === preset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    className={`accent-dot ${isActive ? "accent-dot--active" : ""}`}
-                    style={{
-                      background: `linear-gradient(135deg, ${preset.accent}, ${preset.secondary})`,
-                    }}
-                    title={preset.name}
-                    aria-label={preset.name}
-                    onClick={() => onSelectPreset(preset.id)}
-                  />
-                );
-              })}
-            </div>
-
-            <div className="theme-custom-row">
-              <span>Color libre</span>
-              <label className="color-picker-wrap">
-                <span>{theme.accent.toUpperCase()}</span>
-                <input
-                  type="color"
-                  className="color-picker-input"
-                  value={theme.accent}
-                  onChange={(e) => onCustomAccent(e.target.value)}
-                />
-              </label>
-            </div>
-
-            <div className="theme-toggle-row">
-              <div>
-                <div className="theme-toggle-label">Liquid Glass</div>
-                <div className="theme-toggle-sub">Refracción y brillo especular</div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={theme.liquidGlass}
-                aria-label="Activar o desactivar Liquid Glass"
-                className={`lg-switch ${theme.liquidGlass ? "lg-switch--on" : ""}`}
-                onClick={onToggleLiquidGlass}
-              >
-                <span className="lg-switch__thumb" />
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="menu-item"
-                disabled={checkingUpdate}
-                onClick={() => {
-                  setProfileOpen(false);
-                  onCheckUpdates();
-                }}
-              >
-                <span
-                  className={`material-symbol ${checkingUpdate ? "spin-icon" : ""}`}
-                  style={{ fontSize: 18 }}
-                >
-                  {checkingUpdate ? "progress_activity" : "system_update"}
-                </span>
-                <span>
-                  {checkingUpdate ? "Buscando actualizaciones…" : "Buscar actualizaciones"}
-                </span>
-              </button>
-            </div>
-
-            <div className="profile-menu__version">Koda v{appVersion}</div>
-          </div>
-        )}
-
         {profileOpen && (
           <div className="profile-menu" role="menu" aria-label="Menú de cuenta">
             <div className="profile-menu__head">
@@ -448,6 +337,20 @@ export function TopHeader({
             {authError && <div className="profile-menu__error">{authError}</div>}
 
             <div className="profile-menu__actions">
+              <button
+                type="button"
+                role="menuitem"
+                className="menu-item"
+                onClick={() => {
+                  setProfileOpen(false);
+                  onOpenSettings();
+                }}
+              >
+                <span className="material-symbol" style={{ fontSize: 18 }}>
+                  settings
+                </span>
+                <span>Configuración</span>
+              </button>
               {!account.connected ? (
                 <>
                   <button
