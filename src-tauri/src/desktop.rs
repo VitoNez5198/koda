@@ -1,16 +1,19 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, Wry};
 
 pub const TRAY_ID: &str = "koda-tray";
 pub const EVENT_MEDIA_CONTROL: &str = "koda-media-control";
+const TRAY_CLICK_DEBOUNCE: Duration = Duration::from_millis(350);
 
 pub struct DesktopState {
     minimize_to_tray: AtomicBool,
     quitting: AtomicBool,
     tray_toggle_item: Mutex<Option<MenuItem<Wry>>>,
+    last_tray_click: Mutex<Option<Instant>>,
 }
 
 impl Default for DesktopState {
@@ -19,6 +22,7 @@ impl Default for DesktopState {
             minimize_to_tray: AtomicBool::new(true),
             quitting: AtomicBool::new(false),
             tray_toggle_item: Mutex::new(None),
+            last_tray_click: Mutex::new(None),
         }
     }
 }
@@ -34,6 +38,19 @@ impl DesktopState {
 
     pub fn mark_quitting(&self) {
         self.quitting.store(true, Ordering::Relaxed);
+    }
+
+    pub fn should_handle_tray_click(&self) -> bool {
+        let now = Instant::now();
+        if let Ok(mut guard) = self.last_tray_click.lock() {
+            if let Some(prev) = *guard {
+                if now.duration_since(prev) < TRAY_CLICK_DEBOUNCE {
+                    return false;
+                }
+            }
+            *guard = Some(now);
+        }
+        true
     }
 }
 
@@ -79,6 +96,8 @@ pub fn toggle_main_window(app: &tauri::AppHandle) {
         let visible = window.is_visible().unwrap_or(false);
         let minimized = window.is_minimized().unwrap_or(false);
         if visible && !minimized {
+            #[cfg(windows)]
+            taskbar::mark_hidden(app);
             let _ = window.hide();
         } else {
             show_main_window(app);
@@ -93,6 +112,8 @@ pub fn handle_window_close_requested(window: &tauri::Window, api: &tauri::CloseR
     let state = window.state::<DesktopState>();
     if state.should_minimize_to_tray() {
         api.prevent_close();
+        #[cfg(windows)]
+        taskbar::mark_hidden(window.app_handle());
         let _ = window.hide();
     }
 }
@@ -144,15 +165,24 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             }
             _ => {}
         })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
-            } = event
-            {
-                toggle_main_window(tray.app_handle());
+            } => {
+                let app = tray.app_handle();
+                if app.state::<DesktopState>().should_handle_tray_click() {
+                    toggle_main_window(app);
+                }
             }
+            TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => {
+                show_main_window(tray.app_handle());
+            }
+            _ => {}
         });
 
     if let Some(icon) = app.default_window_icon() {
@@ -294,6 +324,8 @@ mod taskbar {
     use super::EVENT_MEDIA_CONTROL;
     use std::cell::RefCell;
     use std::ffi::c_void;
+    use std::panic::{self, AssertUnwindSafe};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use tauri::{Emitter, Manager};
     use windows::core::w;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, TRUE, WPARAM};
@@ -318,6 +350,8 @@ mod taskbar {
     const BTN_NEXT: u32 = 1003;
     const SUBCLASS_ID: usize = 0x4B4F_4441;
 
+    static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
+
     thread_local! {
         static TASKBAR: RefCell<Option<TaskbarController>> = const { RefCell::new(None) };
     }
@@ -330,6 +364,7 @@ mod taskbar {
         Next,
     }
 
+    #[derive(Clone, Copy)]
     struct TaskbarIcons {
         prev: HICON,
         play: HICON,
@@ -337,8 +372,8 @@ mod taskbar {
         next: HICON,
     }
 
-    impl Drop for TaskbarIcons {
-        fn drop(&mut self) {
+    impl TaskbarIcons {
+        fn destroy(self) {
             unsafe {
                 for icon in [self.prev, self.play, self.pause, self.next] {
                     if !icon.is_invalid() {
@@ -353,7 +388,6 @@ mod taskbar {
         app: tauri::AppHandle,
         hwnd: HWND,
         list: ITaskbarList3,
-        created_msg: u32,
         icons: TaskbarIcons,
         buttons_added: bool,
         is_playing: bool,
@@ -508,44 +542,80 @@ mod taskbar {
         }
     }
 
-    impl TaskbarController {
-        fn toggle_icon(&self) -> (HICON, &'static str) {
-            if self.is_playing {
-                (self.icons.pause, "Pausar")
-            } else {
-                (self.icons.play, "Reproducir")
+    fn toggle_icon(icons: TaskbarIcons, is_playing: bool) -> (HICON, &'static str) {
+        if is_playing {
+            (icons.pause, "Pausar")
+        } else {
+            (icons.play, "Reproducir")
+        }
+    }
+
+    fn apply_add_buttons(
+        list: &ITaskbarList3,
+        hwnd: HWND,
+        icons: TaskbarIcons,
+        is_playing: bool,
+    ) -> bool {
+        let (toggle_icon, toggle_tip) = toggle_icon(icons, is_playing);
+        let buttons = [
+            make_button(BTN_PREV, icons.prev, "Anterior"),
+            make_button(BTN_TOGGLE, toggle_icon, toggle_tip),
+            make_button(BTN_NEXT, icons.next, "Siguiente"),
+        ];
+        unsafe { list.ThumbBarAddButtons(hwnd, &buttons).is_ok() }
+    }
+
+    fn apply_update_toggle(
+        list: &ITaskbarList3,
+        hwnd: HWND,
+        icons: TaskbarIcons,
+        is_playing: bool,
+    ) -> bool {
+        let (toggle_icon, toggle_tip) = toggle_icon(icons, is_playing);
+        let buttons = [make_button(BTN_TOGGLE, toggle_icon, toggle_tip)];
+        unsafe { list.ThumbBarUpdateButtons(hwnd, &buttons).is_ok() }
+    }
+
+    fn sync_buttons_without_holding_borrow(recreate_list: bool) {
+        let snapshot = TASKBAR.with(|cell| {
+            let Ok(mut slot) = cell.try_borrow_mut() else {
+                return None;
+            };
+            let ctrl = slot.as_mut()?;
+            if recreate_list {
+                ctrl.buttons_added = false;
             }
+            if ctrl.buttons_added {
+                return None;
+            }
+            Some((ctrl.hwnd, ctrl.list.clone(), ctrl.icons, ctrl.is_playing))
+        });
+
+        let Some((hwnd, mut list, icons, is_playing)) = snapshot else {
+            return;
+        };
+
+        let fresh_list = if recreate_list {
+            create_taskbar_list()
+        } else {
+            None
+        };
+        if let Some(ref fresh) = fresh_list {
+            list = fresh.clone();
         }
 
-        fn try_add_buttons(&mut self) {
-            if self.buttons_added {
-                return;
-            }
-            let (toggle_icon, toggle_tip) = self.toggle_icon();
-            let buttons = [
-                make_button(BTN_PREV, self.icons.prev, "Anterior"),
-                make_button(BTN_TOGGLE, toggle_icon, toggle_tip),
-                make_button(BTN_NEXT, self.icons.next, "Siguiente"),
-            ];
-            unsafe {
-                if self.list.ThumbBarAddButtons(self.hwnd, &buttons).is_ok() {
-                    self.buttons_added = true;
+        let added = apply_add_buttons(&list, hwnd, icons, is_playing);
+
+        TASKBAR.with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                if let Some(ctrl) = slot.as_mut() {
+                    if let Some(fresh) = fresh_list {
+                        ctrl.list = fresh;
+                    }
+                    ctrl.buttons_added = added;
                 }
             }
-        }
-
-        fn update_toggle_button(&mut self, is_playing: bool) {
-            self.is_playing = is_playing;
-            if !self.buttons_added {
-                self.try_add_buttons();
-                return;
-            }
-            let (toggle_icon, toggle_tip) = self.toggle_icon();
-            let buttons = [make_button(BTN_TOGGLE, toggle_icon, toggle_tip)];
-            unsafe {
-                let _ = self.list.ThumbBarUpdateButtons(self.hwnd, &buttons);
-            }
-        }
+        });
     }
 
     unsafe extern "system" fn subclass_proc(
@@ -556,54 +626,56 @@ mod taskbar {
         _uid_subclass: usize,
         _ref_data: usize,
     ) -> LRESULT {
-        let mut handled = false;
-        let mut emitted_action: Option<&'static str> = None;
-        let mut app_for_emit: Option<tauri::AppHandle> = None;
+        let result = panic::catch_unwind(AssertUnwindSafe(|| {
+            let created_msg = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
+            if created_msg != 0 && msg == created_msg {
+                sync_buttons_without_holding_borrow(true);
+                return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            }
 
-        TASKBAR.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            let Some(ctrl) = slot.as_mut() else {
-                return;
-            };
-
-            if ctrl.created_msg != 0 && msg == ctrl.created_msg {
-                ctrl.buttons_added = false;
-                if let Some(fresh_list) = create_taskbar_list() {
-                    ctrl.list = fresh_list;
-                }
-                ctrl.try_add_buttons();
-            } else if msg == WM_COMMAND {
+            if msg == WM_COMMAND {
                 let code = ((wparam.0 >> 16) & 0xffff) as u32;
-                let id = (wparam.0 & 0xffff) as u32;
                 if code == THBN_CLICKED {
-                    emitted_action = match id {
+                    let id = (wparam.0 & 0xffff) as u32;
+                    let action = match id {
                         BTN_PREV => Some("prev"),
                         BTN_TOGGLE => Some("toggle"),
                         BTN_NEXT => Some("next"),
                         _ => None,
                     };
-                    if emitted_action.is_some() {
-                        app_for_emit = Some(ctrl.app.clone());
-                        handled = true;
+                    if let Some(action) = action {
+                        let app_handle = TASKBAR.with(|cell| {
+                            cell.try_borrow()
+                                .ok()
+                                .and_then(|slot| slot.as_ref().map(|c| c.app.clone()))
+                        });
+                        if let Some(app) = app_handle {
+                            let _ = app.emit(EVENT_MEDIA_CONTROL, action);
+                        }
+                        return LRESULT(0);
                     }
                 }
             } else if msg == WM_NCDESTROY {
+                let removed = TASKBAR.with(|cell| {
+                    cell.try_borrow_mut()
+                        .ok()
+                        .and_then(|mut slot| slot.take())
+                });
                 unsafe {
                     let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID);
                 }
-                *slot = None;
+                if let Some(ctrl) = removed {
+                    ctrl.icons.destroy();
+                }
             }
-        });
 
-        if let (Some(app), Some(action)) = (app_for_emit, emitted_action) {
-            let _ = app.emit(EVENT_MEDIA_CONTROL, action);
+            unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+        }));
+
+        match result {
+            Ok(lres) => lres,
+            Err(_) => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
         }
-
-        if handled {
-            return LRESULT(0);
-        }
-
-        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
     }
 
     pub fn init(app: &tauri::App) {
@@ -626,19 +698,22 @@ mod taskbar {
         };
 
         let created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) };
-        let mut controller = TaskbarController {
+        TASKBAR_CREATED_MSG.store(created_msg, Ordering::Relaxed);
+
+        let buttons_added = apply_add_buttons(&list, hwnd, icons, false);
+        let controller = TaskbarController {
             app: app.handle().clone(),
             hwnd,
             list,
-            created_msg,
             icons,
-            buttons_added: false,
+            buttons_added,
             is_playing: false,
         };
-        controller.try_add_buttons();
 
         TASKBAR.with(|cell| {
-            *cell.borrow_mut() = Some(controller);
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                *slot = Some(controller);
+            }
         });
 
         unsafe {
@@ -646,23 +721,58 @@ mod taskbar {
         }
     }
 
-    pub fn ensure_buttons(app: &tauri::AppHandle) {
+    pub fn mark_hidden(app: &tauri::AppHandle) {
         let _ = app.run_on_main_thread(|| {
             TASKBAR.with(|cell| {
-                if let Some(ctrl) = cell.borrow_mut().as_mut() {
-                    ctrl.try_add_buttons();
+                if let Ok(mut slot) = cell.try_borrow_mut() {
+                    if let Some(ctrl) = slot.as_mut() {
+                        ctrl.buttons_added = false;
+                    }
                 }
             });
         });
     }
 
+    pub fn ensure_buttons(app: &tauri::AppHandle) {
+        let _ = app.run_on_main_thread(|| {
+            sync_buttons_without_holding_borrow(false);
+        });
+    }
+
     pub fn update_play_state(app: &tauri::AppHandle, is_playing: bool) {
         let _ = app.run_on_main_thread(move || {
-            TASKBAR.with(|cell| {
-                if let Some(ctrl) = cell.borrow_mut().as_mut() {
-                    ctrl.update_toggle_button(is_playing);
-                }
+            let snapshot = TASKBAR.with(|cell| {
+                let Ok(mut slot) = cell.try_borrow_mut() else {
+                    return None;
+                };
+                let ctrl = slot.as_mut()?;
+                ctrl.is_playing = is_playing;
+                Some((
+                    ctrl.hwnd,
+                    ctrl.list.clone(),
+                    ctrl.icons,
+                    ctrl.buttons_added,
+                ))
             });
+
+            let Some((hwnd, list, icons, buttons_added)) = snapshot else {
+                return;
+            };
+
+            if !buttons_added {
+                let added = apply_add_buttons(&list, hwnd, icons, is_playing);
+                if added {
+                    TASKBAR.with(|cell| {
+                        if let Ok(mut slot) = cell.try_borrow_mut() {
+                            if let Some(ctrl) = slot.as_mut() {
+                                ctrl.buttons_added = true;
+                            }
+                        }
+                    });
+                }
+            } else {
+                let _ = apply_update_toggle(&list, hwnd, icons, is_playing);
+            }
         });
     }
 }
