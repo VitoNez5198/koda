@@ -13,7 +13,7 @@ export interface AppSettings {
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   rememberPlayback: true,
-  rememberPosition: true,
+  rememberPosition: false,
   audioQuality: "256",
   autoOpenExpanded: true,
   minimizeToTray: false,
@@ -23,6 +23,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 };
 
 const APP_SETTINGS_KEY = "soniq.appSettings";
+const APP_SETTINGS_VERSION = 2;
 const PLAYBACK_SESSION_KEY = "soniq.playbackSession";
 const MAX_SAVED_QUEUE_ITEMS = 80;
 
@@ -30,10 +31,17 @@ export function loadAppSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(APP_SETTINGS_KEY);
     if (!raw) return DEFAULT_APP_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const parsed = JSON.parse(raw) as Partial<AppSettings> & {
+      settingsVersion?: number;
+    };
+    const migratedRememberPos =
+      parsed.settingsVersion === APP_SETTINGS_VERSION
+        ? Boolean(parsed.rememberPosition)
+        : false;
     return {
       ...DEFAULT_APP_SETTINGS,
       ...parsed,
+      rememberPosition: migratedRememberPos,
       audioQuality: parsed.audioQuality === "128" ? "128" : "256",
     };
   } catch {
@@ -43,7 +51,10 @@ export function loadAppSettings(): AppSettings {
 
 export function saveAppSettings(settings: AppSettings): void {
   try {
-    localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify(settings));
+    localStorage.setItem(
+      APP_SETTINGS_KEY,
+      JSON.stringify({ ...settings, settingsVersion: APP_SETTINGS_VERSION }),
+    );
   } catch {
     // Almacenamiento local lleno o no disponible
   }
