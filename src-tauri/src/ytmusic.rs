@@ -3469,16 +3469,16 @@ async fn fetch_lrclib_lyrics(
     plain_fallback
 }
 
-fn find_lyrics_browse_id(val: &Value) -> Option<String> {
+fn find_browse_id_by_prefix(val: &Value, prefix: &str) -> Option<String> {
     match val {
         Value::Object(map) => {
             if let Some(id) = map.get("browseId").and_then(|v| v.as_str()) {
-                if id.starts_with("MPLYt") {
+                if id.starts_with(prefix) {
                     return Some(id.to_string());
                 }
             }
             for child in map.values() {
-                if let Some(found) = find_lyrics_browse_id(child) {
+                if let Some(found) = find_browse_id_by_prefix(child, prefix) {
                     return Some(found);
                 }
             }
@@ -3486,7 +3486,7 @@ fn find_lyrics_browse_id(val: &Value) -> Option<String> {
         }
         Value::Array(arr) => {
             for child in arr {
-                if let Some(found) = find_lyrics_browse_id(child) {
+                if let Some(found) = find_browse_id_by_prefix(child, prefix) {
                     return Some(found);
                 }
             }
@@ -3494,6 +3494,14 @@ fn find_lyrics_browse_id(val: &Value) -> Option<String> {
         }
         _ => None,
     }
+}
+
+fn find_lyrics_browse_id(val: &Value) -> Option<String> {
+    find_browse_id_by_prefix(val, "MPLYt")
+}
+
+fn find_related_browse_id(val: &Value) -> Option<String> {
+    find_browse_id_by_prefix(val, "MPTRt")
 }
 
 async fn fetch_ytm_lyrics(app: &AppHandle, video_id: &str) -> Option<YtmLyricsResult> {
@@ -4371,6 +4379,422 @@ fn parse_artist_page(browse_val: &Value, browse_id: &str) -> YtmArtistPage {
     }
 }
 
+fn extract_artist_cards_from_browse(val: &Value, allow_untyped: bool) -> Vec<YtmArtistCard> {
+    let default_cat = if allow_untyped { "artist" } else { "other" };
+    let mut items: Vec<YtmArtistCard> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+
+    let mut two_row_items = Vec::new();
+    collect_keyed_objects(val, "musicTwoRowItemRenderer", &mut two_row_items);
+    for renderer in two_row_items {
+        let Some(card) = parse_two_row_card(renderer, default_cat) else {
+            continue;
+        };
+        if card.browse_id.is_empty() {
+            continue;
+        }
+        let is_artist = card.category == "artist" || card.browse_id.starts_with("UC");
+        if is_artist && seen_ids.insert(card.browse_id.clone()) {
+            items.push(card_to_artist_card(card));
+        }
+    }
+
+    if items.is_empty() {
+        let mut list_items = Vec::new();
+        collect_keyed_objects(val, "musicResponsiveListItemRenderer", &mut list_items);
+        for renderer in list_items {
+            let Some(card) = parse_list_item_card(renderer, default_cat) else {
+                continue;
+            };
+            if card.browse_id.is_empty() {
+                continue;
+            }
+            let is_artist = card.category == "artist" || card.browse_id.starts_with("UC");
+            if is_artist && seen_ids.insert(card.browse_id.clone()) {
+                items.push(card_to_artist_card(card));
+            }
+        }
+    }
+
+    items
+}
+
+fn extract_radio_peer_artists(
+    next_val: &Value,
+    self_browse_id: &str,
+    self_name: &str,
+) -> Vec<(String, u32)> {
+    let norm_self_id = normalize_browse_id(self_browse_id);
+    let self_key = normalize_artist_key(self_name);
+
+    let mut panel_videos = Vec::new();
+    collect_keyed_objects(next_val, "playlistPanelVideoRenderer", &mut panel_videos);
+
+    let mut counts: HashMap<String, (u32, usize)> = HashMap::new();
+    let mut seq = 0usize;
+
+    for renderer in panel_videos {
+        let mut track_bids: HashSet<String> = HashSet::new();
+
+        for field in ["longBylineText", "shortBylineText"] {
+            let Some(runs) = renderer
+                .get(field)
+                .and_then(|v| v.get("runs"))
+                .and_then(|v| v.as_array())
+            else {
+                continue;
+            };
+
+            for run in runs {
+                let Some(nav) = run.get("navigationEndpoint") else {
+                    continue;
+                };
+                if extract_page_type(nav) != Some("MUSIC_PAGE_TYPE_ARTIST") {
+                    continue;
+                }
+                let Some(bid) = nav
+                    .get("browseEndpoint")
+                    .and_then(|b| b.get("browseId"))
+                    .and_then(|id| id.as_str())
+                    .map(normalize_browse_id)
+                    .filter(|id| !id.is_empty())
+                else {
+                    continue;
+                };
+
+                let run_text = run.get("text").and_then(|t| t.as_str()).unwrap_or("");
+                if (!norm_self_id.is_empty() && bid == norm_self_id)
+                    || (!self_key.is_empty() && normalize_artist_key(run_text) == self_key)
+                {
+                    continue;
+                }
+                track_bids.insert(bid);
+            }
+        }
+
+        if track_bids.is_empty() {
+            let (primary_bid, _, artist_keys, _) = extract_renderer_byline_meta(renderer);
+            if let Some(bid) = primary_bid {
+                let same_id = !norm_self_id.is_empty() && bid == norm_self_id;
+                let same_name = !self_key.is_empty() && artist_keys.iter().any(|k| k == &self_key);
+                if !same_id && !same_name {
+                    track_bids.insert(bid);
+                }
+            }
+        }
+
+        for bid in track_bids {
+            let entry = counts.entry(bid).or_insert_with(|| {
+                let idx = seq;
+                seq += 1;
+                (0, idx)
+            });
+            entry.0 = entry.0.saturating_add(1);
+        }
+    }
+
+    let mut ranked: Vec<(String, u32, usize)> = counts
+        .into_iter()
+        .map(|(bid, (hits, idx))| (bid, hits, idx))
+        .collect();
+    ranked.sort_by_key(|item| (std::cmp::Reverse(item.1), item.2));
+    ranked
+        .into_iter()
+        .map(|(bid, hits, _)| (bid, hits))
+        .collect()
+}
+
+struct RelatedArtistCandidate {
+    card: YtmArtistCard,
+    in_primary: bool,
+    in_secondary: bool,
+    radio_hits: u32,
+    first_seen_idx: usize,
+}
+
+fn rank_related_artists(
+    primary: Vec<YtmArtistCard>,
+    secondary: Vec<YtmArtistCard>,
+    radio_peers: Vec<(YtmArtistCard, u32)>,
+    self_browse_id: &str,
+    self_name: &str,
+) -> Vec<YtmArtistCard> {
+    let norm_self_id = normalize_browse_id(self_browse_id);
+    let self_key = normalize_artist_key(self_name);
+
+    let mut entries: Vec<RelatedArtistCandidate> = Vec::new();
+    let mut by_browse_id: HashMap<String, usize> = HashMap::new();
+    let mut by_name_key: HashMap<String, usize> = HashMap::new();
+
+    let mut ingest = |mut card: YtmArtistCard, in_primary: bool, in_secondary: bool, hits: u32| {
+        let bid = normalize_browse_id(&card.browse_id);
+        if bid.is_empty() {
+            return;
+        }
+        card.browse_id = bid.clone();
+        card.id = bid.clone();
+        card.category = "artist".to_string();
+
+        let name_key = normalize_artist_key(&card.title);
+        if (!norm_self_id.is_empty() && bid == norm_self_id)
+            || (!self_key.is_empty() && !name_key.is_empty() && name_key == self_key)
+        {
+            return;
+        }
+
+        let existing_idx = by_browse_id
+            .get(&bid)
+            .copied()
+            .or_else(|| (!name_key.is_empty()).then(|| by_name_key.get(&name_key).copied()).flatten());
+
+        if let Some(idx) = existing_idx {
+            let entry = &mut entries[idx];
+            entry.in_primary |= in_primary;
+            entry.in_secondary |= in_secondary;
+            entry.radio_hits = entry.radio_hits.saturating_add(hits);
+
+            if entry.card.title.trim().is_empty() && !card.title.trim().is_empty() {
+                entry.card.title = card.title;
+            }
+            if entry.card.thumbnail_url.is_none() && card.thumbnail_url.is_some() {
+                entry.card.thumbnail_url = card.thumbnail_url;
+            }
+
+            let cur_score = parse_play_count_score(&entry.card.subtitle);
+            let new_score = parse_play_count_score(&card.subtitle);
+            if new_score > cur_score
+                || (entry.card.subtitle.trim().is_empty() && !card.subtitle.trim().is_empty())
+            {
+                entry.card.subtitle = card.subtitle;
+            }
+            return;
+        }
+
+        if card.title.trim().is_empty() {
+            return;
+        }
+
+        let idx = entries.len();
+        by_browse_id.insert(bid, idx);
+        if !name_key.is_empty() {
+            by_name_key.insert(name_key, idx);
+        }
+        entries.push(RelatedArtistCandidate {
+            card,
+            in_primary,
+            in_secondary,
+            radio_hits: hits,
+            first_seen_idx: idx,
+        });
+    };
+
+    for card in primary {
+        ingest(card, true, false, 0);
+    }
+    for card in secondary {
+        ingest(card, false, true, 0);
+    }
+    for (card, hits) in radio_peers {
+        ingest(card, false, false, hits);
+    }
+
+    entries.sort_by(|a, b| {
+        let score_of = |e: &RelatedArtistCandidate| {
+            let audience = parse_play_count_score(&e.card.subtitle) as u128;
+            let weight: u128 = if e.in_primary && (e.in_secondary || e.radio_hits > 0) {
+                16
+            } else if !e.in_primary && e.in_secondary && e.radio_hits > 0 {
+                14
+            } else if e.in_primary {
+                12
+            } else if e.radio_hits >= 2 {
+                11
+            } else if e.in_secondary {
+                10
+            } else {
+                8
+            };
+            (
+                audience > 0,
+                audience.saturating_mul(weight),
+                e.in_primary,
+                e.radio_hits,
+                std::cmp::Reverse(e.first_seen_idx),
+            )
+        };
+        score_of(b).cmp(&score_of(a))
+    });
+
+    entries.into_iter().take(24).map(|e| e.card).collect()
+}
+
+async fn fetch_browse_optional(
+    app: &AppHandle,
+    browse_id: Option<&str>,
+    params: Option<&str>,
+) -> Option<Value> {
+    let bid = browse_id.map(normalize_browse_id).filter(|s| !s.is_empty())?;
+    let mut payload = json!({ "browseId": bid });
+    if let Some(p) = params.filter(|s| !s.is_empty()) {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("params".to_string(), json!(p));
+        }
+    }
+    innertube_post(app, "browse", payload).await.ok()
+}
+
+async fn fetch_artist_card_summary(app: &AppHandle, browse_id: &str) -> Option<YtmArtistCard> {
+    let normalized = normalize_browse_id(browse_id);
+    if normalized.is_empty() {
+        return None;
+    }
+    let browse_val = innertube_post(app, "browse", json!({ "browseId": normalized }))
+        .await
+        .ok()?;
+    let page = parse_artist_page(&browse_val, &normalized);
+    if page.name == "Artista" && page.avatar_url.is_none() {
+        return None;
+    }
+    let subtitle = page
+        .monthly_listeners
+        .or(page.subscribers)
+        .unwrap_or_else(|| "Artista".to_string());
+    Some(YtmArtistCard {
+        id: page.browse_id.clone(),
+        browse_id: page.browse_id,
+        title: page.name,
+        subtitle,
+        category: "artist".to_string(),
+        thumbnail_url: page.avatar_url,
+        year: None,
+    })
+}
+
+async fn fetch_radio_peer_card_optional(
+    app: &AppHandle,
+    peer: Option<&(String, u32)>,
+) -> Option<(YtmArtistCard, u32)> {
+    let (bid, hits) = peer?;
+    let card = fetch_artist_card_summary(app, bid).await?;
+    Some((card, *hits))
+}
+
+async fn enrich_artist_related_shelves(app: &AppHandle, page: &mut YtmArtistPage) {
+    let artist_shelf_idx = page.shelves.iter().position(|s| s.kind == "artists");
+    let mut primary_items = artist_shelf_idx
+        .map(|i| page.shelves[i].items.clone())
+        .unwrap_or_default();
+    let more_bid = artist_shelf_idx.and_then(|i| page.shelves[i].more_browse_id.clone());
+    let more_params = artist_shelf_idx.and_then(|i| page.shelves[i].more_params.clone());
+    let top_vid = page
+        .top_songs
+        .first()
+        .map(|t| t.track.video_id.clone())
+        .filter(|v| !v.is_empty());
+
+    let (more_browse_res, next_res) = tokio::join!(
+        fetch_browse_optional(app, more_bid.as_deref(), more_params.as_deref()),
+        async {
+            if let Some(vid) = top_vid.as_deref() {
+                innertube_post(
+                    app,
+                    "next",
+                    json!({
+                        "videoId": vid,
+                        "playlistId": format!("RDAMVM{vid}"),
+                        "enablePersistentPlaylistPanel": true,
+                        "isAudioOnly": true,
+                    }),
+                )
+                .await
+                .ok()
+            } else {
+                None
+            }
+        }
+    );
+
+    if let Some(val) = more_browse_res.as_ref() {
+        primary_items.extend(extract_artist_cards_from_browse(val, true));
+    }
+
+    let related_bid = next_res.as_ref().and_then(find_related_browse_id);
+    let radio_candidates = next_res
+        .as_ref()
+        .map(|v| extract_radio_peer_artists(v, &page.browse_id, &page.name))
+        .unwrap_or_default();
+
+    let existing_ids: HashSet<String> = primary_items
+        .iter()
+        .map(|c| normalize_browse_id(&c.browse_id))
+        .collect();
+    let peers_to_fetch: Vec<(String, u32)> = radio_candidates
+        .iter()
+        .filter(|(bid, _)| !existing_ids.contains(bid))
+        .take(4)
+        .cloned()
+        .collect();
+
+    let (related_browse_res, p0, p1, p2, p3) = tokio::join!(
+        fetch_browse_optional(app, related_bid.as_deref(), None),
+        fetch_radio_peer_card_optional(app, peers_to_fetch.first()),
+        fetch_radio_peer_card_optional(app, peers_to_fetch.get(1)),
+        fetch_radio_peer_card_optional(app, peers_to_fetch.get(2)),
+        fetch_radio_peer_card_optional(app, peers_to_fetch.get(3)),
+    );
+
+    let secondary_items = related_browse_res
+        .as_ref()
+        .map(|v| extract_artist_cards_from_browse(v, false))
+        .unwrap_or_default();
+
+    let mut radio_peers: Vec<(YtmArtistCard, u32)> = [p0, p1, p2, p3]
+        .into_iter()
+        .flatten()
+        .collect();
+    for (bid, hits) in radio_candidates {
+        if !radio_peers.iter().any(|(c, _)| c.browse_id == bid) {
+            radio_peers.push((
+                YtmArtistCard {
+                    id: bid.clone(),
+                    browse_id: bid,
+                    title: String::new(),
+                    subtitle: String::new(),
+                    category: "artist".to_string(),
+                    thumbnail_url: None,
+                    year: None,
+                },
+                hits,
+            ));
+        }
+    }
+
+    let ranked = rank_related_artists(
+        primary_items,
+        secondary_items,
+        radio_peers,
+        &page.browse_id,
+        &page.name,
+    );
+
+    if ranked.is_empty() {
+        return;
+    }
+
+    if let Some(idx) = artist_shelf_idx {
+        page.shelves[idx].items = ranked;
+    } else {
+        page.shelves.push(YtmArtistShelf {
+            id: format!("artist-shelf-{}", page.shelves.len()),
+            title: "A los fans también podría gustarles".to_string(),
+            kind: "artists".to_string(),
+            more_browse_id: None,
+            more_params: None,
+            items: ranked,
+        });
+    }
+}
+
 #[tauri::command]
 pub async fn get_ytm_artist_page(
     app: AppHandle,
@@ -4390,7 +4814,8 @@ pub async fn get_ytm_artist_page(
     }
 
     let browse_val = innertube_post(&app, "browse", json!({ "browseId": normalized })).await?;
-    let page = parse_artist_page(&browse_val, &normalized);
+    let mut page = parse_artist_page(&browse_val, &normalized);
+    enrich_artist_related_shelves(&app, &mut page).await;
 
     {
         let mut guard = cache.0.lock().await;
@@ -5374,5 +5799,65 @@ mod tests {
         assert_eq!(page.shelves[0].items[0].year, Some(2025));
         assert_eq!(page.shelves[1].kind, "artists");
         assert_eq!(page.shelves[1].items[0].category, "artist");
+    }
+
+    #[test]
+    fn finds_related_browse_id_from_next_tabs() {
+        let next_json = json!({
+            "contents": {
+                "singleColumnMusicWatchNextResultsRenderer": {
+                    "tabbedRenderer": {
+                        "watchNextTabbedResultsRenderer": {
+                            "tabs": [
+                                { "tabRenderer": { "title": "A continuación" } },
+                                {
+                                    "tabRenderer": {
+                                        "title": "Letra",
+                                        "endpoint": { "browseEndpoint": { "browseId": "MPLYt_123" } }
+                                    }
+                                },
+                                {
+                                    "tabRenderer": {
+                                        "title": "Relacionado",
+                                        "endpoint": { "browseEndpoint": { "browseId": "MPTRt_456" } }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+
+        assert_eq!(find_lyrics_browse_id(&next_json).as_deref(), Some("MPLYt_123"));
+        assert_eq!(find_related_browse_id(&next_json).as_deref(), Some("MPTRt_456"));
+    }
+
+    #[test]
+    fn ranks_related_artists_by_virality_and_excludes_self() {
+        let mk = |bid: &str, name: &str, sub: &str| YtmArtistCard {
+            id: bid.to_string(),
+            browse_id: bid.to_string(),
+            title: name.to_string(),
+            subtitle: sub.to_string(),
+            category: "artist".to_string(),
+            thumbnail_url: None,
+            year: None,
+        };
+
+        let primary = vec![
+            mk("UC_twice", "TWICE", "Público mensual: 115 M usuarios"),
+            mk("UC_everglow", "EVERGLOW", "2.27 M de suscriptores"),
+            mk("UC_nmixx", "NMIXX", "Público mensual: 18.6 M usuarios"),
+        ];
+        let secondary = vec![
+            mk("UC_bp", "BLACKPINK", "Público mensual: 95 M usuarios"),
+            mk("UC_aespa", "aespa", "Público mensual: 42 M usuarios"),
+        ];
+        let radio = vec![(mk("UC_bp", "BLACKPINK", ""), 2)];
+
+        let ranked = rank_related_artists(primary, secondary, radio, "UC_twice", "TWICE");
+        let names: Vec<&str> = ranked.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(names, vec!["BLACKPINK", "aespa", "NMIXX", "EVERGLOW"]);
     }
 }
