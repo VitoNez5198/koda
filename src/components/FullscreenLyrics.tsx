@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LyricLine, Track, formatTime } from "../data/mockLibrary";
 import {
   handleLiquidPointerLeave,
@@ -71,6 +71,8 @@ export function FullscreenLyrics({
   const [winFullscreen, setWinFullscreen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<"queue" | "playlist">("queue");
+  const queueScrollRef = useRef<HTMLDivElement | null>(null);
+  const activeQueueRowRef = useRef<HTMLButtonElement | null>(null);
 
   const totalSec = durationSec > 0 ? durationSec : currentTrack.durationSec;
   const progressPct =
@@ -102,6 +104,20 @@ export function FullscreenLyrics({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onClose]);
+
+  useEffect(() => {
+    if (!drawerOpen || drawerTab !== "queue") return;
+    const container = queueScrollRef.current;
+    const el = activeQueueRowRef.current;
+    if (!container || !el) return;
+
+    const targetTop =
+      el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2;
+    container.scrollTo({
+      top: Math.max(0, targetTop),
+      behavior: "smooth",
+    });
+  }, [currentQueueIndex, currentTrack.id, drawerOpen, drawerTab, queue.length]);
 
   const handleBarSeek = (event: React.MouseEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -478,7 +494,7 @@ export function FullscreenLyrics({
               </>
             ) : (
               <>
-                <div className="fs-queue-drawer__list scroller">
+                <div ref={queueScrollRef} className="fs-queue-drawer__list scroller">
                   {queue.length === 0 ? (
                     <div className="panel-empty-hint">
                       <span className="material-symbol" style={{ fontSize: 22 }}>
@@ -496,6 +512,7 @@ export function FullscreenLyrics({
                       return (
                         <button
                           key={`${track.id}-${idx}`}
+                          ref={isCurrent ? activeQueueRowRef : undefined}
                           type="button"
                           className={`fs-queue-drawer__row ${
                             isCurrent ? "fs-queue-drawer__row--active" : ""

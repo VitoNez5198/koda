@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { MixCard, PlaylistItem, Track } from "../data/mockLibrary";
 
-export type SearchFilter = "all" | "songs" | "albums" | "artists" | "videos";
+export type SearchFilter = "all" | "songs" | "albums" | "playlists" | "artists" | "videos";
 
 export interface YtmTrackDto {
   id: string;
@@ -31,14 +31,23 @@ export interface YtmTopResultDto {
   thumbnailUrl: string | null;
   videoId: string | null;
   browseId: string | null;
+  subTracks?: YtmTrackDto[];
+}
+
+export interface YtmSearchMoreItemDto {
+  kind: "card" | "track";
+  card: YtmCardDto | null;
+  track: YtmTrackDto | null;
 }
 
 export interface YtmSearchResult {
   topResult: YtmTopResultDto | null;
   songs: YtmTrackDto[];
   albums: YtmCardDto[];
+  playlists: YtmCardDto[];
   artists: YtmCardDto[];
   videos: YtmTrackDto[];
+  moreResults: YtmSearchMoreItemDto[];
 }
 
 export interface YtmLibraryResult {

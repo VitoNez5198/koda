@@ -72,6 +72,8 @@ export function ExpandedPlayerView({
   const [activeTab, setActiveTab] = useState<ExpandedTab>("queue");
   const lyricsScrollRef = useRef<HTMLDivElement | null>(null);
   const activeLineRef = useRef<HTMLParagraphElement | null>(null);
+  const queueScrollRef = useRef<HTMLDivElement | null>(null);
+  const activeQueueRowRef = useRef<HTMLDivElement | null>(null);
 
   const activeLyricIndex =
     lyrics.length === 0 || !lyricsSynced
@@ -96,6 +98,20 @@ export function ExpandedPlayerView({
   }, [activeLyricIndex, activeTab, currentTrack.id]);
 
   useEffect(() => {
+    if (activeTab !== "queue") return;
+    const container = queueScrollRef.current;
+    const el = activeQueueRowRef.current;
+    if (!container || !el) return;
+
+    const targetTop =
+      el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2;
+    container.scrollTo({
+      top: Math.max(0, targetTop),
+      behavior: "smooth",
+    });
+  }, [currentQueueIndex, currentTrack.id, activeTab, queue.length]);
+
+  useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !fullscreenOpen) {
         onClose();
@@ -115,7 +131,7 @@ export function ExpandedPlayerView({
     playlist: PlaylistItem | null,
     inQueue: boolean,
   ) => (
-    <div className="expanded-queue-list scroller">
+    <div ref={inQueue ? queueScrollRef : undefined} className="expanded-queue-list scroller">
       {items.map((track, idx) => {
         const hasValidIdx =
           inQueue && currentQueueIndex >= 0 && currentQueueIndex < items.length;
@@ -133,6 +149,7 @@ export function ExpandedPlayerView({
         return (
           <div
             key={`${track.id}-${idx}`}
+            ref={inQueue && isCurrent ? activeQueueRowRef : undefined}
             role="button"
             tabIndex={0}
             className={`expanded-queue-row ${
@@ -210,20 +227,6 @@ export function ExpandedPlayerView({
   return (
     <>
       <main className="expanded-artwork-stage" aria-label="Carátula en grande">
-        <div className="expanded-stage-topbar">
-          <button
-            type="button"
-            className="secondary-pill-btn expanded-collapse-btn"
-            title="Minimizar vista (Esc)"
-            onClick={onClose}
-          >
-            <span className="material-symbol" style={{ fontSize: 16 }}>
-              close_fullscreen
-            </span>
-            <span>Minimizar</span>
-          </button>
-        </div>
-
         <div className="expanded-hero-frame">
           <div
             className="expanded-hero-cover"

@@ -82,6 +82,15 @@ pub struct YtmTopResult {
     pub thumbnail_url: Option<String>,
     pub video_id: Option<String>,
     pub browse_id: Option<String>,
+    pub sub_tracks: Vec<YtmTrack>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YtmSearchMoreItem {
+    pub kind: String,
+    pub card: Option<YtmCard>,
+    pub track: Option<YtmTrack>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -90,8 +99,10 @@ pub struct YtmSearchResult {
     pub top_result: Option<YtmTopResult>,
     pub songs: Vec<YtmTrack>,
     pub albums: Vec<YtmCard>,
+    pub playlists: Vec<YtmCard>,
     pub artists: Vec<YtmCard>,
     pub videos: Vec<YtmTrack>,
+    pub more_results: Vec<YtmSearchMoreItem>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1126,6 +1137,28 @@ fn parse_top_result(card: &Value) -> Option<YtmTopResult> {
 
     let thumbnail_url = card.get("thumbnail").and_then(extract_best_thumbnail);
 
+    let mut sub_tracks = Vec::new();
+    let mut seen_sub = HashSet::new();
+    if let Some(contents) = card.get("contents").and_then(|c| c.as_array()) {
+        for entry in contents {
+            let Some(item) = entry.get("musicResponsiveListItemRenderer") else {
+                continue;
+            };
+            let Some(mut track) = parse_list_item_track(item, "Búsqueda") else {
+                continue;
+            };
+            if track.artist == "YouTube Music" && kind == "Artista" {
+                track.artist = title.clone();
+            }
+            if seen_sub.insert(track.video_id.clone()) {
+                sub_tracks.push(track);
+                if sub_tracks.len() >= 4 {
+                    break;
+                }
+            }
+        }
+    }
+
     Some(YtmTopResult {
         title,
         subtitle,
@@ -1133,6 +1166,7 @@ fn parse_top_result(card: &Value) -> Option<YtmTopResult> {
         thumbnail_url,
         video_id,
         browse_id,
+        sub_tracks,
     })
 }
 
@@ -1141,48 +1175,169 @@ fn search_params_for_filter(filter: Option<&str>) -> Option<&'static str> {
         Some("songs") => Some("EgWKAQIIAWoKEAMQBBAJEAoQBQ=="),
         Some("videos") => Some("EgWKAQIQAWoKEAMQBBAJEAoQBQ=="),
         Some("albums") => Some("EgWKAQIYAWoKEAMQBBAJEAoQBQ=="),
+        Some("playlists") => Some("EgeKAQQoAEABagoQAxAEEAkQChAF"),
         Some("artists") => Some("EgWKAQIgAWoKEAMQBBAJEAoQBQ=="),
         _ => None,
     }
 }
 
-#[tauri::command]
-pub async fn search_ytm(
-    app: AppHandle,
-    query: String,
-    filter: Option<String>,
-) -> Result<YtmSearchResult, String> {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return Ok(YtmSearchResult {
-            top_result: None,
-            songs: Vec::new(),
-            albums: Vec::new(),
-            artists: Vec::new(),
-            videos: Vec::new(),
-        });
-    }
+fn extract_flex_subline(renderer: &Value) -> String {
+    renderer
+        .get("flexColumns")
+        .and_then(|c| c.as_array())
+        .and_then(|cols| cols.get(1))
+        .and_then(|c| c.get("musicResponsiveListItemFlexColumnRenderer"))
+        .and_then(|r| r.get("text"))
+        .and_then(extract_runs_text)
+        .unwrap_or_default()
+        .to_lowercase()
+}
 
-    let mut payload = json!({ "query": trimmed });
-    if let Some(params) = search_params_for_filter(filter.as_deref()) {
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert("params".to_string(), json!(params));
+fn parse_search_response(json_val: &Value, filter: Option<&str>) -> YtmSearchResult {
+    let mut card_shelves = Vec::new();
+    collect_keyed_objects(json_val, "musicCardShelfRenderer", &mut card_shelves);
+    let top_result = card_shelves.first().and_then(|c| parse_top_result(c));
+
+    let mut top_skip_ids: HashSet<String> = HashSet::new();
+    if let Some(top) = &top_result {
+        if let Some(vid) = &top.video_id {
+            top_skip_ids.insert(vid.clone());
+        }
+        if let Some(bid) = &top.browse_id {
+            top_skip_ids.insert(bid.clone());
+        }
+        for sub in &top.sub_tracks {
+            top_skip_ids.insert(sub.video_id.clone());
         }
     }
 
-    let json_val = innertube_post(&app, "search", payload).await?;
-
-    let mut card_shelves = Vec::new();
-    collect_keyed_objects(&json_val, "musicCardShelfRenderer", &mut card_shelves);
-    let top_result = card_shelves.first().and_then(|c| parse_top_result(c));
-
     let mut songs = Vec::new();
     let mut albums = Vec::new();
+    let mut playlists = Vec::new();
     let mut artists = Vec::new();
     let mut videos = Vec::new();
+    let mut more_results = Vec::new();
+
+    let mut seen_songs = HashSet::new();
+    let mut seen_albums = HashSet::new();
+    let mut seen_playlists = HashSet::new();
+    let mut seen_artists = HashSet::new();
+    let mut seen_videos = HashSet::new();
+    let mut seen_more = HashSet::new();
+    let mut seen_ptrs: HashSet<usize> = HashSet::new();
+
+    let mut classify_item = |shelf_title: &str, item: &Value, from_item_section: bool| {
+        let nav_page_type = item.get("navigationEndpoint").and_then(extract_page_type);
+        let sub_text = extract_flex_subline(item);
+        let is_album = filter == Some("albums")
+            || shelf_title.contains("álbum")
+            || shelf_title.contains("album")
+            || nav_page_type == Some("MUSIC_PAGE_TYPE_ALBUM");
+        let is_playlist = filter == Some("playlists")
+            || shelf_title.contains("playlist")
+            || shelf_title.contains("lista")
+            || nav_page_type == Some("MUSIC_PAGE_TYPE_PLAYLIST");
+        let is_artist = filter == Some("artists")
+            || shelf_title.contains("artista")
+            || shelf_title.contains("artist")
+            || nav_page_type == Some("MUSIC_PAGE_TYPE_ARTIST");
+        let is_video = filter == Some("videos")
+            || shelf_title.contains("video")
+            || shelf_title.contains("vídeo")
+            || sub_text.starts_with("vídeo")
+            || sub_text.starts_with("video");
+
+        if is_album {
+            if let Some(mut card) = parse_list_item_card(item, "album") {
+                card.category = "album".to_string();
+                if seen_albums.insert(card.browse_id.clone()) {
+                    albums.push(card.clone());
+                }
+                if from_item_section
+                    && !top_skip_ids.contains(&card.browse_id)
+                    && seen_more.insert(card.browse_id.clone())
+                    && more_results.len() < 16
+                {
+                    more_results.push(YtmSearchMoreItem {
+                        kind: "card".to_string(),
+                        card: Some(card),
+                        track: None,
+                    });
+                }
+            }
+        } else if is_playlist {
+            if let Some(mut card) = parse_list_item_card(item, "playlist") {
+                card.category = "playlist".to_string();
+                if seen_playlists.insert(card.browse_id.clone()) {
+                    playlists.push(card.clone());
+                }
+                if from_item_section
+                    && !top_skip_ids.contains(&card.browse_id)
+                    && seen_more.insert(card.browse_id.clone())
+                    && more_results.len() < 16
+                {
+                    more_results.push(YtmSearchMoreItem {
+                        kind: "card".to_string(),
+                        card: Some(card),
+                        track: None,
+                    });
+                }
+            }
+        } else if is_artist {
+            if let Some(mut card) = parse_list_item_card(item, "artist") {
+                card.category = "artist".to_string();
+                if seen_artists.insert(card.browse_id.clone()) {
+                    artists.push(card.clone());
+                }
+                if from_item_section
+                    && !top_skip_ids.contains(&card.browse_id)
+                    && seen_more.insert(card.browse_id.clone())
+                    && more_results.len() < 16
+                {
+                    more_results.push(YtmSearchMoreItem {
+                        kind: "card".to_string(),
+                        card: Some(card),
+                        track: None,
+                    });
+                }
+            }
+        } else if is_video {
+            if let Some(track) = parse_list_item_track(item, "Videos YT") {
+                if seen_videos.insert(track.video_id.clone()) {
+                    videos.push(track.clone());
+                }
+                if from_item_section
+                    && !top_skip_ids.contains(&track.video_id)
+                    && seen_more.insert(track.video_id.clone())
+                    && more_results.len() < 16
+                {
+                    more_results.push(YtmSearchMoreItem {
+                        kind: "track".to_string(),
+                        card: None,
+                        track: Some(track),
+                    });
+                }
+            }
+        } else if let Some(track) = parse_list_item_track(item, "Búsqueda") {
+            if seen_songs.insert(track.video_id.clone()) {
+                songs.push(track.clone());
+            }
+            if from_item_section
+                && !top_skip_ids.contains(&track.video_id)
+                && seen_more.insert(track.video_id.clone())
+                && more_results.len() < 16
+            {
+                more_results.push(YtmSearchMoreItem {
+                    kind: "track".to_string(),
+                    card: None,
+                    track: Some(track),
+                });
+            }
+        }
+    };
 
     let mut shelves = Vec::new();
-    collect_keyed_objects(&json_val, "musicShelfRenderer", &mut shelves);
+    collect_keyed_objects(json_val, "musicShelfRenderer", &mut shelves);
 
     for shelf in shelves {
         let shelf_title = shelf
@@ -1199,46 +1354,86 @@ pub async fn search_ytm(
             let Some(item) = entry.get("musicResponsiveListItemRenderer") else {
                 continue;
             };
+            seen_ptrs.insert(item as *const Value as usize);
+            classify_item(&shelf_title, item, false);
+        }
+    }
 
-            let nav_page_type = item.get("navigationEndpoint").and_then(extract_page_type);
-            let is_video_shelf =
-                filter.as_deref() == Some("videos") || shelf_title.contains("video");
-            let is_album_shelf = filter.as_deref() == Some("albums")
-                || shelf_title.contains("álbum")
-                || shelf_title.contains("album")
-                || nav_page_type == Some("MUSIC_PAGE_TYPE_ALBUM");
-            let is_artist_shelf = filter.as_deref() == Some("artists")
-                || shelf_title.contains("artista")
-                || shelf_title.contains("artist")
-                || nav_page_type == Some("MUSIC_PAGE_TYPE_ARTIST");
+    let mut item_sections = Vec::new();
+    collect_keyed_objects(json_val, "itemSectionRenderer", &mut item_sections);
+    for section in item_sections {
+        let Some(contents) = section.get("contents").and_then(|c| c.as_array()) else {
+            continue;
+        };
+        for entry in contents {
+            let Some(item) = entry.get("musicResponsiveListItemRenderer") else {
+                continue;
+            };
+            if !seen_ptrs.insert(item as *const Value as usize) {
+                continue;
+            }
+            classify_item("", item, filter.is_none() || filter == Some("all"));
+        }
+    }
 
-            if is_album_shelf {
-                if let Some(mut card) = parse_list_item_card(item, "album") {
-                    card.category = "album".to_string();
-                    albums.push(card);
-                }
-            } else if is_artist_shelf {
-                if let Some(mut card) = parse_list_item_card(item, "artist") {
-                    card.category = "artist".to_string();
-                    artists.push(card);
-                }
-            } else if is_video_shelf {
-                if let Some(track) = parse_list_item_track(item, "Videos YT") {
-                    videos.push(track);
-                }
-            } else if let Some(track) = parse_list_item_track(item, "Búsqueda") {
-                songs.push(track);
+    if more_results.is_empty() && (filter.is_none() || filter == Some("all")) {
+        for card in albums
+            .iter()
+            .chain(playlists.iter())
+            .chain(artists.iter())
+        {
+            if !top_skip_ids.contains(&card.browse_id)
+                && seen_more.insert(card.browse_id.clone())
+                && more_results.len() < 16
+            {
+                more_results.push(YtmSearchMoreItem {
+                    kind: "card".to_string(),
+                    card: Some(card.clone()),
+                    track: None,
+                });
             }
         }
     }
 
-    Ok(YtmSearchResult {
+    YtmSearchResult {
         top_result,
         songs,
         albums,
+        playlists,
         artists,
         videos,
-    })
+        more_results,
+    }
+}
+
+#[tauri::command]
+pub async fn search_ytm(
+    app: AppHandle,
+    query: String,
+    filter: Option<String>,
+) -> Result<YtmSearchResult, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(YtmSearchResult {
+            top_result: None,
+            songs: Vec::new(),
+            albums: Vec::new(),
+            playlists: Vec::new(),
+            artists: Vec::new(),
+            videos: Vec::new(),
+            more_results: Vec::new(),
+        });
+    }
+
+    let mut payload = json!({ "query": trimmed });
+    if let Some(params) = search_params_for_filter(filter.as_deref()) {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("params".to_string(), json!(params));
+        }
+    }
+
+    let json_val = innertube_post(&app, "search", payload).await?;
+    Ok(parse_search_response(&json_val, filter.as_deref()))
 }
 
 async fn run_yt_dlp(video_id: &str, format: &str, cookies: Option<&std::path::Path>) -> Result<String, String> {
@@ -3459,5 +3654,113 @@ mod tests {
         assert_eq!(shelves[1].title, "Mixes de canciones");
         assert_eq!(shelves[1].layout, "tracks");
         assert_eq!(shelves[1].items.len(), 2);
+    }
+
+    #[test]
+    fn parses_ytm_search_card_subtracks_and_item_sections() {
+        let search_json = json!({
+            "contents": {
+                "tabbedSearchResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [
+                                        {
+                                            "musicCardShelfRenderer": {
+                                                "title": { "runs": [{ "text": "Daft Punk" }] },
+                                                "subtitle": { "runs": [{ "text": "Artista • 74,8 M usuarios mensuales" }] },
+                                                "onTap": {
+                                                    "browseEndpoint": {
+                                                        "browseId": "UC_DP",
+                                                        "browseEndpointContextSupportedConfigs": {
+                                                            "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ARTIST" }
+                                                        }
+                                                    }
+                                                },
+                                                "contents": [
+                                                    {
+                                                        "musicResponsiveListItemRenderer": {
+                                                            "playlistItemData": { "videoId": "dpSub1" },
+                                                            "flexColumns": [
+                                                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "One More Time" }] } } },
+                                                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Canción • 5:20" }] } } }
+                                                            ]
+                                                        }
+                                                    }
+                                                ]
+                                            }
+                                        },
+                                        {
+                                            "itemSectionRenderer": {
+                                                "contents": [{
+                                                    "musicResponsiveListItemRenderer": {
+                                                        "navigationEndpoint": {
+                                                            "browseEndpoint": {
+                                                                "browseId": "MPREb_RAM",
+                                                                "browseEndpointContextSupportedConfigs": {
+                                                                    "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ALBUM" }
+                                                                }
+                                                            }
+                                                        },
+                                                        "flexColumns": [
+                                                            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Random Access Memories" }] } } },
+                                                            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Álbum • Daft Punk • 2013" }] } } }
+                                                        ]
+                                                    }
+                                                }]
+                                            }
+                                        },
+                                        {
+                                            "itemSectionRenderer": {
+                                                "contents": [{
+                                                    "musicResponsiveListItemRenderer": {
+                                                        "navigationEndpoint": {
+                                                            "browseEndpoint": {
+                                                                "browseId": "VLRD_DP",
+                                                                "browseEndpointContextSupportedConfigs": {
+                                                                    "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_PLAYLIST" }
+                                                                }
+                                                            }
+                                                        },
+                                                        "flexColumns": [
+                                                            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Presenting Daft Punk" }] } } },
+                                                            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Playlist • YouTube Music" }] } } }
+                                                        ]
+                                                    }
+                                                }]
+                                            }
+                                        },
+                                        {
+                                            "itemSectionRenderer": {
+                                                "contents": [{
+                                                    "musicResponsiveListItemRenderer": {
+                                                        "playlistItemData": { "videoId": "dpSong1" },
+                                                        "flexColumns": [
+                                                            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Instant Crush" }] } } },
+                                                            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Canción • Daft Punk • 5:37" }] } } }
+                                                        ]
+                                                    }
+                                                }]
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+
+        let parsed = parse_search_response(&search_json, None);
+        let top = parsed.top_result.expect("top_result");
+        assert_eq!(top.title, "Daft Punk");
+        assert_eq!(top.sub_tracks.len(), 1);
+        assert_eq!(top.sub_tracks[0].artist, "Daft Punk");
+        assert_eq!(parsed.albums.len(), 1);
+        assert_eq!(parsed.playlists.len(), 1);
+        assert_eq!(parsed.songs.len(), 1);
+        assert_eq!(parsed.more_results.len(), 3);
     }
 }

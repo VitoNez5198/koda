@@ -44,6 +44,8 @@ export function NowPlayingPanel({
   const [activeTab, setActiveTab] = useState<"lyrics" | "queue">("lyrics");
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const activeLineRef = useRef<HTMLParagraphElement | null>(null);
+  const queueScrollRef = useRef<HTMLDivElement | null>(null);
+  const activeQueueItemRef = useRef<HTMLDivElement | null>(null);
 
   const activeLyricIndex =
     lyrics.length === 0 || !lyricsSynced
@@ -66,6 +68,20 @@ export function NowPlayingPanel({
       behavior: "smooth",
     });
   }, [activeLyricIndex, activeTab, currentTrack.id]);
+
+  useEffect(() => {
+    if (activeTab !== "queue") return;
+    const container = queueScrollRef.current;
+    const el = activeQueueItemRef.current;
+    if (!container || !el) return;
+
+    const targetTop =
+      el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2;
+    container.scrollTo({
+      top: Math.max(0, targetTop),
+      behavior: "smooth",
+    });
+  }, [currentQueueIndex, currentTrack.id, activeTab, queue.length]);
 
   return (
     <aside className="glass-pane now-pane" aria-label="Reproduciendo ahora">
@@ -197,7 +213,7 @@ export function NowPlayingPanel({
           </>
         ) : (
           <>
-            <div className="queue-list scroller">
+            <div ref={queueScrollRef} className="queue-list scroller">
               {queue.length === 0 ? (
                 <div className="panel-empty-hint">
                   <span className="material-symbol" style={{ fontSize: 22 }}>
@@ -216,6 +232,7 @@ export function NowPlayingPanel({
                   return (
                     <div
                       key={`${track.id}-${idx}`}
+                      ref={isCurrent ? activeQueueItemRef : undefined}
                       role="button"
                       tabIndex={0}
                       className={`queue-item ${isCurrent ? "queue-item--active" : ""} ${

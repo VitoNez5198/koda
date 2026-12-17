@@ -1568,6 +1568,7 @@ input:focus-visible {
 }
 
 .queue-list {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -2127,12 +2128,16 @@ input:focus-visible {
 }
 
 .top-result-avatar {
-  width: 96px;
-  height: 96px;
+  width: 92px;
+  height: 92px;
   border-radius: 14px;
   border: 1px solid var(--border-subtle);
   background: linear-gradient(135deg, #2b1e4a 0%, #7a5afd 100%);
   overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .top-result-avatar--round {
@@ -2677,6 +2682,8 @@ input:focus-visible {
 }
 
 :root[data-liquid-glass="on"] .top-result-card,
+:root[data-liquid-glass="on"] .ytm-top-hero,
+:root[data-liquid-glass="on"] .ytm-more-list,
 :root[data-liquid-glass="on"] .lyrics-card,
 :root[data-liquid-glass="on"] .fs-lyrics-stage {
   background-image: var(--lg-sheen);
@@ -3269,6 +3276,7 @@ input:focus-visible {
 }
 
 .expanded-queue-list {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -3542,6 +3550,7 @@ input:focus-visible {
 }
 
 .fs-queue-drawer__list {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -3841,6 +3850,167 @@ input:focus-visible {
   grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
   gap: 14px;
   padding-right: 12px;
+}
+
+/* Búsqueda estilo YouTube Music */
+.ytm-top-hero {
+  display: grid;
+  grid-template-columns: minmax(250px, 1fr) minmax(0, 1.08fr);
+  gap: 18px;
+  padding: 16px;
+  border-radius: 18px;
+  border: 1px solid var(--border-card);
+  background: var(--surface-card);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.ytm-top-hero__main {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+}
+
+.ytm-top-hero__head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
+.ytm-top-hero__head--clickable {
+  cursor: pointer;
+  border-radius: 12px;
+  padding: 4px;
+  margin: -4px;
+  transition: background-color 0.15s ease;
+}
+
+.ytm-top-hero__head--clickable:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.ytm-top-hero__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.ytm-top-hero__tracks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
+  padding-left: 16px;
+}
+
+.ytm-top-subrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.ytm-top-subrow:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.ytm-top-subrow:hover .shelf-track-row__play,
+.ytm-top-subrow.track-row--active .shelf-track-row__play {
+  opacity: 1;
+}
+
+.ytm-more-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-radius: 16px;
+  border: 1px solid var(--border-card);
+  background: var(--surface-card);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11);
+}
+
+.ytm-more-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.ytm-more-row:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.ytm-more-row__cover {
+  width: 50px;
+  height: 50px;
+  border-radius: 8px;
+  overflow: hidden;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.ytm-more-row__cover--round {
+  border-radius: 9999px;
+}
+
+.ytm-more-row__meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ytm-more-row__title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ytm-more-row__sub {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ytm-more-row__trail {
+  color: var(--text-secondary);
+  opacity: 0.7;
+  flex-shrink: 0;
+}
+
+@media (max-width: 960px) {
+  .ytm-top-hero {
+    grid-template-columns: 1fr;
+  }
+
+  .ytm-top-hero__tracks {
+    border-left: none;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    padding-left: 0;
+    padding-top: 12px;
+  }
 }
 
 
