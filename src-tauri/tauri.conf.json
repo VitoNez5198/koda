@@ -31,6 +31,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "windows": {
       "nsis": {
         "languages": ["Spanish"],
@@ -45,5 +46,16 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEREQzk5NDdDQTAwQjMyMkUKUldRdU1ndWdmSlRKM1hnQ0tTbW16OUlrQ3lyTjRmY2xMbmxJZ0ErWW9meGNybEZzR05UTTU3UzkK",
+      "endpoints": [
+        "https://github.com/VitoNez5198/koda/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

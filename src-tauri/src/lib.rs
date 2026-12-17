@@ -5,6 +5,8 @@ mod ytmusic;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|_| {
             tauri::async_runtime::spawn(async {
                 ytmusic::warmup_visitor_data().await;

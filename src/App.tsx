@@ -1,6 +1,9 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { relaunch } from "@tauri-apps/plugin-process";
+import { check, Update } from "@tauri-apps/plugin-updater";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ExpandedPlayerView } from "./components/ExpandedPlayerView";
 import { FullscreenLyrics } from "./components/FullscreenLyrics";
@@ -15,6 +18,7 @@ import { SearchView } from "./components/SearchView";
 import { TopHeader, YtmAccount } from "./components/TopHeader";
 import { TrackContextMenu } from "./components/TrackContextMenu";
 import { TrackInfoCard } from "./components/TrackInfoCard";
+import { UpdateBanner } from "./components/UpdateBanner";
 import {
   INITIAL_PLAYLISTS,
   INITIAL_TRACKS,
@@ -314,6 +318,14 @@ export function App() {
   const [playlistContextMenu, setPlaylistContextMenu] =
     useState<PlaylistContextMenuState | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  const [appVersion, setAppVersion] = useState<string>("0.1.0");
+  const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
+  const [updatingApp, setUpdatingApp] = useState<boolean>(false);
+  const [updateProgressPct, setUpdateProgressPct] = useState<number | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState<boolean>(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -2229,6 +2241,87 @@ export function App() {
   }, [lyricsFullscreenOpen, handleNavBack, handleNavForward]);
 
   const isSearching = searchQuery.trim().length > 0;
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void getVersion()
+      .then((v) => {
+        if (v) setAppVersion(v);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleCheckUpdates = useCallback(async (silent: boolean) => {
+    if (!isTauriRuntime()) {
+      if (!silent) {
+        showToast("Disponible solo en la app de escritorio");
+      }
+      return;
+    }
+
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const update = await check();
+      if (update) {
+        setAvailableUpdate(update);
+        setUpdateDismissed(false);
+      } else {
+        setAvailableUpdate(null);
+        if (!silent) {
+          showToast("Koda ya está actualizado");
+        }
+      }
+    } catch {
+      if (!silent) {
+        showToast("No se pudo buscar actualizaciones");
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const timer = window.setTimeout(() => {
+      void handleCheckUpdates(true);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [handleCheckUpdates]);
+
+  const handleInstallUpdate = async () => {
+    if (!availableUpdate || updatingApp) return;
+    setUpdatingApp(true);
+    setUpdateError(null);
+    setUpdateProgressPct(0);
+
+    let totalBytes = 0;
+    let downloadedBytes = 0;
+    try {
+      await availableUpdate.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          totalBytes = event.data.contentLength ?? 0;
+          downloadedBytes = 0;
+          setUpdateProgressPct(0);
+        } else if (event.event === "Progress") {
+          downloadedBytes += event.data.chunkLength;
+          if (totalBytes > 0) {
+            setUpdateProgressPct(
+              Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)),
+            );
+          }
+        } else if (event.event === "Finished") {
+          setUpdateProgressPct(100);
+        }
+      });
+      await relaunch();
+    } catch (err) {
+      setUpdateError(
+        formatErrorMessage(err, "No se pudo instalar la actualización."),
+      );
+      setUpdatingApp(false);
+    }
+  };
+
   const canGoBack = navIndex > 0;
   const canGoForward = navIndex < navHistory.length - 1;
   const activeMenuTrackId = contextMenu?.track.id ?? null;
@@ -2381,8 +2474,11 @@ export function App() {
             onToggleLiquidGlass={handleToggleLiquidGlass}
             account={account}
             authError={authError}
+            appVersion={appVersion}
+            checkingUpdate={checkingUpdate}
             onLoginGoogle={handleLoginGoogle}
             onLogout={handleLogout}
+            onCheckUpdates={() => void handleCheckUpdates(false)}
           />
 
       <div
@@ -2725,6 +2821,18 @@ export function App() {
         />
       )}
         </>
+      )}
+
+      {availableUpdate && !updateDismissed && !lyricsFullscreenOpen && (
+        <UpdateBanner
+          version={availableUpdate.version}
+          notes={availableUpdate.body}
+          downloading={updatingApp}
+          progressPct={updateProgressPct}
+          error={updateError}
+          onInstall={() => void handleInstallUpdate()}
+          onDismiss={() => setUpdateDismissed(true)}
+        />
       )}
 
       {toast && (

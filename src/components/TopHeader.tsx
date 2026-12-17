@@ -32,8 +32,11 @@ interface TopHeaderProps {
   onToggleLiquidGlass: () => void;
   account: YtmAccount;
   authError: string | null;
+  appVersion: string;
+  checkingUpdate: boolean;
   onLoginGoogle: (forceChooseAccount: boolean) => void;
   onLogout: () => void;
+  onCheckUpdates: () => void;
 }
 
 function withWindow(action: (win: ReturnType<typeof getCurrentWindow>) => Promise<void>) {
@@ -60,8 +63,11 @@ export function TopHeader({
   onToggleLiquidGlass,
   account,
   authError,
+  appVersion,
+  checkingUpdate,
   onLoginGoogle,
   onLogout,
+  onCheckUpdates,
 }: TopHeaderProps) {
   const [themeOpen, setThemeOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -378,7 +384,29 @@ export function TopHeader({
               >
                 <span className="lg-switch__thumb" />
               </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="menu-item"
+                disabled={checkingUpdate}
+                onClick={() => {
+                  setProfileOpen(false);
+                  onCheckUpdates();
+                }}
+              >
+                <span
+                  className={`material-symbol ${checkingUpdate ? "spin-icon" : ""}`}
+                  style={{ fontSize: 18 }}
+                >
+                  {checkingUpdate ? "progress_activity" : "system_update"}
+                </span>
+                <span>
+                  {checkingUpdate ? "Buscando actualizaciones…" : "Buscar actualizaciones"}
+                </span>
+              </button>
             </div>
+
+            <div className="profile-menu__version">Koda v{appVersion}</div>
           </div>
         )}
 
@@ -463,7 +491,29 @@ export function TopHeader({
                   <span>Cerrar sesión</span>
                 </button>
               )}
+              <button
+                type="button"
+                role="menuitem"
+                className="menu-item"
+                disabled={checkingUpdate}
+                onClick={() => {
+                  setProfileOpen(false);
+                  onCheckUpdates();
+                }}
+              >
+                <span
+                  className={`material-symbol ${checkingUpdate ? "spin-icon" : ""}`}
+                  style={{ fontSize: 18 }}
+                >
+                  {checkingUpdate ? "progress_activity" : "system_update"}
+                </span>
+                <span>
+                  {checkingUpdate ? "Buscando actualizaciones…" : "Buscar actualizaciones"}
+                </span>
+              </button>
             </div>
+
+            <div className="profile-menu__version">Koda v{appVersion}</div>
           </div>
         )}
       </div>
