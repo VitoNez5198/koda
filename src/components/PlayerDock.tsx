@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Track, formatTime } from "../data/mockLibrary";
 import {
   handleLiquidPointerLeave,
@@ -56,23 +57,115 @@ export function PlayerDock({
   onToggleExpandedPlayer,
   onOpenFullscreenLyrics,
 }: PlayerDockProps) {
+  const [draggingVolume, setDraggingVolume] = useState(false);
+  const [dragProgressSec, setDragProgressSec] = useState<number | null>(null);
+
   const totalSec = durationSec > 0 ? durationSec : currentTrack.durationSec;
+  const effectiveCurrentSec = dragProgressSec ?? currentTimeSec;
   const progressPct =
-    totalSec > 0 ? Math.min(100, Math.max(0, (currentTimeSec / totalSec) * 100)) : 0;
+    totalSec > 0 ? Math.min(100, Math.max(0, (effectiveCurrentSec / totalSec) * 100)) : 0;
 
   const displayedVolume = isMuted ? 0 : volume;
 
-  const handleBarSeek = (event: React.MouseEvent<HTMLDivElement>) => {
-    if (totalSec <= 0) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-    onSeek(Math.round(ratio * totalSec));
+  const ratioFromClientX = (el: HTMLElement, clientX: number): number => {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return 0;
+    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
   };
 
-  const handleVolumeClick = (event: React.MouseEvent<HTMLDivElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-    onVolumeChange(Math.round(ratio * 100));
+  const handleProgressPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || totalSec <= 0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const sec = Math.round(ratioFromClientX(event.currentTarget, event.clientX) * totalSec);
+    setDragProgressSec(sec);
+  };
+
+  const handleProgressPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (dragProgressSec === null || totalSec <= 0) return;
+    const sec = Math.round(ratioFromClientX(event.currentTarget, event.clientX) * totalSec);
+    setDragProgressSec(sec);
+  };
+
+  const handleProgressPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (dragProgressSec === null) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    const sec =
+      totalSec > 0
+        ? Math.round(ratioFromClientX(event.currentTarget, event.clientX) * totalSec)
+        : dragProgressSec;
+    setDragProgressSec(null);
+    onSeek(sec);
+  };
+
+  const handleProgressPointerCancel = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    setDragProgressSec(null);
+  };
+
+  const handleProgressKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (totalSec <= 0) return;
+    let nextSec: number | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowUp") {
+      nextSec = Math.min(totalSec, Math.round(currentTimeSec) + 5);
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
+      nextSec = Math.max(0, Math.round(currentTimeSec) - 5);
+    } else if (event.key === "Home") {
+      nextSec = 0;
+    } else if (event.key === "End") {
+      nextSec = totalSec;
+    }
+    if (nextSec !== null) {
+      event.preventDefault();
+      onSeek(nextSec);
+    }
+  };
+
+  const handleVolumePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDraggingVolume(true);
+    onVolumeChange(Math.round(ratioFromClientX(event.currentTarget, event.clientX) * 100));
+  };
+
+  const handleVolumePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingVolume) return;
+    onVolumeChange(Math.round(ratioFromClientX(event.currentTarget, event.clientX) * 100));
+  };
+
+  const handleVolumePointerEnd = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingVolume) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    setDraggingVolume(false);
+  };
+
+  const handleVolumeWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+    const delta = event.deltaY < 0 ? 5 : -5;
+    const base = isMuted ? 0 : volume;
+    onVolumeChange(Math.min(100, Math.max(0, base + delta)));
+  };
+
+  const handleVolumeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const base = isMuted ? 0 : volume;
+    let nextVal: number | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowUp") {
+      nextVal = Math.min(100, base + 5);
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
+      nextVal = Math.max(0, base - 5);
+    } else if (event.key === "Home") {
+      nextVal = 0;
+    } else if (event.key === "End") {
+      nextVal = 100;
+    }
+    if (nextVal !== null) {
+      event.preventDefault();
+      onVolumeChange(nextVal);
+    }
   };
 
   return (
@@ -177,16 +270,20 @@ export function PlayerDock({
         </div>
 
         <div className="progress-row">
-          <span className="time-label">{formatTime(currentTimeSec)}</span>
+          <span className="time-label">{formatTime(effectiveCurrentSec)}</span>
           <div
-            className="bar-track"
+            className={`bar-track ${dragProgressSec !== null ? "bar-track--dragging" : ""}`}
             role="slider"
             aria-label="Progreso de la canción"
             aria-valuemin={0}
             aria-valuemax={totalSec}
-            aria-valuenow={Math.floor(currentTimeSec)}
+            aria-valuenow={Math.floor(effectiveCurrentSec)}
             tabIndex={0}
-            onClick={handleBarSeek}
+            onPointerDown={handleProgressPointerDown}
+            onPointerMove={handleProgressPointerMove}
+            onPointerUp={handleProgressPointerUp}
+            onPointerCancel={handleProgressPointerCancel}
+            onKeyDown={handleProgressKeyDown}
           >
             <div className="bar-fill" style={{ width: `${progressPct}%` }} />
             <span className="bar-thumb" style={{ left: `${progressPct}%` }} />
@@ -200,7 +297,7 @@ export function PlayerDock({
       <div className="dock-right">
         <span className="quality-badge">{qualityLabel}</span>
 
-        <div className="volume-wrap">
+        <div className="volume-wrap" onWheel={handleVolumeWheel}>
           <button
             type="button"
             className="dock-icon-btn"
@@ -213,14 +310,19 @@ export function PlayerDock({
           </button>
 
           <div
-            className="bar-track"
+            className={`bar-track bar-track--volume ${draggingVolume ? "bar-track--dragging" : ""}`}
             role="slider"
             aria-label="Volumen"
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={displayedVolume}
+            title={`Volumen: ${displayedVolume}%`}
             tabIndex={0}
-            onClick={handleVolumeClick}
+            onPointerDown={handleVolumePointerDown}
+            onPointerMove={handleVolumePointerMove}
+            onPointerUp={handleVolumePointerEnd}
+            onPointerCancel={handleVolumePointerEnd}
+            onKeyDown={handleVolumeKeyDown}
           >
             <div
               className="bar-fill bar-fill--neutral"
