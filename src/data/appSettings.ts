@@ -1,0 +1,188 @@
+import { Track } from "./mockLibrary";
+
+export interface AppSettings {
+  rememberPlayback: boolean;
+  rememberPosition: boolean;
+  audioQuality: "256" | "128";
+  autoOpenExpanded: boolean;
+  minimizeToTray: boolean;
+  startWithWindows: boolean;
+  startMinimized: boolean;
+  autoCheckUpdates: boolean;
+}
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  rememberPlayback: true,
+  rememberPosition: true,
+  audioQuality: "256",
+  autoOpenExpanded: true,
+  minimizeToTray: false,
+  startWithWindows: false,
+  startMinimized: false,
+  autoCheckUpdates: true,
+};
+
+const APP_SETTINGS_KEY = "soniq.appSettings";
+const PLAYBACK_SESSION_KEY = "soniq.playbackSession";
+const MAX_SAVED_QUEUE_ITEMS = 80;
+
+export function loadAppSettings(): AppSettings {
+  try {
+    const raw = localStorage.getItem(APP_SETTINGS_KEY);
+    if (!raw) return DEFAULT_APP_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    return {
+      ...DEFAULT_APP_SETTINGS,
+      ...parsed,
+      audioQuality: parsed.audioQuality === "128" ? "128" : "256",
+    };
+  } catch {
+    return DEFAULT_APP_SETTINGS;
+  }
+}
+
+export function saveAppSettings(settings: AppSettings): void {
+  try {
+    localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // Almacenamiento local lleno o no disponible
+  }
+}
+
+export interface StoredPlaybackSession {
+  currentTrack: Track;
+  queue: Track[];
+  queueIndex: number;
+  queueMode: "collection" | "radio";
+  currentTimeSec: number;
+  durationSec: number;
+  volume: number;
+  isMuted: boolean;
+  shuffle: boolean;
+  repeat: boolean;
+  savedAt: number;
+}
+
+function stripTrackLyrics(track: Track): Track {
+  if (!track.lyrics || track.lyrics.length === 0) return track;
+  return { ...track, lyrics: [] };
+}
+
+function clampQueueWindow(
+  queue: Track[],
+  queueIndex: number,
+): { queue: Track[]; queueIndex: number } {
+  const cleanQueue = queue.filter((t) => Boolean(t?.id)).map(stripTrackLyrics);
+  if (cleanQueue.length <= MAX_SAVED_QUEUE_ITEMS) {
+    const safeIdx =
+      cleanQueue.length > 0
+        ? Math.min(Math.max(0, queueIndex), cleanQueue.length - 1)
+        : 0;
+    return { queue: cleanQueue, queueIndex: safeIdx };
+  }
+
+  const safeIdx = Math.min(Math.max(0, queueIndex), cleanQueue.length - 1);
+  const half = Math.floor(MAX_SAVED_QUEUE_ITEMS / 2);
+  let start = Math.max(0, safeIdx - half);
+  let end = start + MAX_SAVED_QUEUE_ITEMS;
+  if (end > cleanQueue.length) {
+    end = cleanQueue.length;
+    start = Math.max(0, end - MAX_SAVED_QUEUE_ITEMS);
+  }
+  return {
+    queue: cleanQueue.slice(start, end),
+    queueIndex: safeIdx - start,
+  };
+}
+
+export function loadPlaybackSession(): StoredPlaybackSession | null {
+  try {
+    const raw = localStorage.getItem(PLAYBACK_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredPlaybackSession>;
+    if (!parsed?.currentTrack?.id || !parsed.currentTrack.videoId) {
+      return null;
+    }
+
+    const queueRaw = Array.isArray(parsed.queue)
+      ? parsed.queue.filter((t): t is Track => Boolean(t?.id && t?.title))
+      : [];
+    const safeQueue =
+      queueRaw.length > 0 ? queueRaw : [parsed.currentTrack];
+    const safeIdx =
+      typeof parsed.queueIndex === "number" && Number.isFinite(parsed.queueIndex)
+        ? Math.min(Math.max(0, Math.round(parsed.queueIndex)), safeQueue.length - 1)
+        : Math.max(
+            0,
+            safeQueue.findIndex((t) => t.id === parsed.currentTrack!.id),
+          );
+
+    const safeVolume =
+      typeof parsed.volume === "number" && Number.isFinite(parsed.volume)
+        ? Math.min(100, Math.max(0, Math.round(parsed.volume)))
+        : 75;
+    const safeDuration =
+      typeof parsed.durationSec === "number" &&
+      Number.isFinite(parsed.durationSec) &&
+      parsed.durationSec > 0
+        ? parsed.durationSec
+        : parsed.currentTrack.durationSec || 0;
+    const rawTime =
+      typeof parsed.currentTimeSec === "number" &&
+      Number.isFinite(parsed.currentTimeSec) &&
+      parsed.currentTimeSec >= 0
+        ? parsed.currentTimeSec
+        : 0;
+    const safeTime =
+      safeDuration > 2 ? Math.min(rawTime, Math.max(0, safeDuration - 1)) : rawTime;
+
+    return {
+      currentTrack: {
+        ...parsed.currentTrack,
+        lyrics: Array.isArray(parsed.currentTrack.lyrics)
+          ? parsed.currentTrack.lyrics
+          : [],
+      },
+      queue: safeQueue.map((t) => ({
+        ...t,
+        lyrics: Array.isArray(t.lyrics) ? t.lyrics : [],
+      })),
+      queueIndex: safeIdx,
+      queueMode: parsed.queueMode === "radio" ? "radio" : "collection",
+      currentTimeSec: safeTime,
+      durationSec: safeDuration,
+      volume: safeVolume,
+      isMuted: Boolean(parsed.isMuted),
+      shuffle: Boolean(parsed.shuffle),
+      repeat: Boolean(parsed.repeat),
+      savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function savePlaybackSession(session: StoredPlaybackSession): void {
+  if (!session.currentTrack?.videoId) return;
+  try {
+    const windowed = clampQueueWindow(session.queue, session.queueIndex);
+    const payload: StoredPlaybackSession = {
+      ...session,
+      currentTrack: stripTrackLyrics(session.currentTrack),
+      queue: windowed.queue,
+      queueIndex: windowed.queueIndex,
+      savedAt: Date.now(),
+    };
+    localStorage.setItem(PLAYBACK_SESSION_KEY, JSON.stringify(payload));
+  } catch {
+    // Almacenamiento local lleno o no disponible
+  }
+}
+
+export function clearPlaybackSession(): void {
+  try {
+    localStorage.removeItem(PLAYBACK_SESSION_KEY);
+  } catch {
+    // Ignorar error de almacenamiento
+  }
+}
