@@ -29,6 +29,8 @@ export interface LyricLine {
 export interface Track {
   id: string;
   videoId?: string;
+  artistBrowseId?: string;
+  albumBrowseId?: string;
   title: string;
   artist: string;
   album: string;

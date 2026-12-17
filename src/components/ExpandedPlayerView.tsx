@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { LyricLine, PlaylistItem, Track, formatTime } from "../data/mockLibrary";
+import { YtmTrackInfo } from "../services/ytmusic";
 import {
   handleLiquidPointerLeave,
   handleLiquidPointerMove,
 } from "../utils/liquidSpecular";
+import { TrackInfoCard } from "./TrackInfoCard";
 
 type ExpandedTab = "queue" | "lyrics" | "playlist";
 
@@ -24,11 +26,18 @@ interface ExpandedPlayerViewProps {
   playlistLoading: boolean;
   activeMenuTrackId: string | null;
   fullscreenOpen: boolean;
+  qualityLabel: string;
+  trackInfo: YtmTrackInfo | null;
+  trackInfoLoading: boolean;
   onClose: () => void;
   onSeek: (sec: number) => void;
   onChangeOffset: (delta: number) => void;
   onResetOffset: () => void;
   onOpenFullscreenLyrics: () => void;
+  onRequestTrackInfo: (track: Track) => void;
+  onGoToArtist: (track: Track, browseId?: string, name?: string) => void;
+  onGoToAlbum: (track: Track, browseId?: string, name?: string) => void;
+  onOpenExternalUrl: (url: string) => void;
   onSelectQueueTrack: (track: Track, queueIdx: number) => void;
   onSelectPlaylistTrack: (track: Track, contextTracks: Track[], index?: number) => void;
   onSelectPlaylist: (item: PlaylistItem) => void;
@@ -58,11 +67,18 @@ export function ExpandedPlayerView({
   playlistLoading,
   activeMenuTrackId,
   fullscreenOpen,
+  qualityLabel,
+  trackInfo,
+  trackInfoLoading,
   onClose,
   onSeek,
   onChangeOffset,
   onResetOffset,
   onOpenFullscreenLyrics,
+  onRequestTrackInfo,
+  onGoToArtist,
+  onGoToAlbum,
+  onOpenExternalUrl,
   onSelectQueueTrack,
   onSelectPlaylistTrack,
   onSelectPlaylist,
@@ -70,6 +86,8 @@ export function ExpandedPlayerView({
   onOpenTrackMenu,
 }: ExpandedPlayerViewProps) {
   const [activeTab, setActiveTab] = useState<ExpandedTab>("queue");
+  const [infoOpen, setInfoOpen] = useState(false);
+  const infoTriggerRef = useRef<HTMLButtonElement | null>(null);
   const lyricsScrollRef = useRef<HTMLDivElement | null>(null);
   const activeLineRef = useRef<HTMLParagraphElement | null>(null);
   const queueScrollRef = useRef<HTMLDivElement | null>(null);
@@ -112,14 +130,24 @@ export function ExpandedPlayerView({
   }, [currentQueueIndex, currentTrack.id, activeTab, queue.length]);
 
   useEffect(() => {
+    if (infoOpen) {
+      onRequestTrackInfo(currentTrack);
+    }
+  }, [infoOpen, currentTrack, onRequestTrackInfo]);
+
+  useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !fullscreenOpen) {
+        if (infoOpen) {
+          setInfoOpen(false);
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [fullscreenOpen, onClose]);
+  }, [fullscreenOpen, infoOpen, onClose]);
 
   const formattedOffset =
     lyricOffsetSec === 0
@@ -227,6 +255,45 @@ export function ExpandedPlayerView({
   return (
     <>
       <main className="expanded-artwork-stage" aria-label="Carátula en grande">
+        <button
+          ref={infoTriggerRef}
+          type="button"
+          className={`expanded-info-btn ${infoOpen ? "expanded-info-btn--active" : ""}`}
+          aria-label="Información de la pista"
+          aria-expanded={infoOpen}
+          title="Información del artista, álbum y género"
+          onClick={() => {
+            const next = !infoOpen;
+            setInfoOpen(next);
+            if (next) onRequestTrackInfo(currentTrack);
+          }}
+        >
+          <span className="material-symbol" style={{ fontSize: 19 }}>
+            info
+          </span>
+        </button>
+
+        {infoOpen && (
+          <TrackInfoCard
+            track={currentTrack}
+            info={trackInfo}
+            loading={trackInfoLoading}
+            qualityLabel={qualityLabel}
+            variant="popover"
+            ignoreOutsideRef={infoTriggerRef}
+            onClose={() => setInfoOpen(false)}
+            onGoToArtist={(t, bid, name) => {
+              setInfoOpen(false);
+              onGoToArtist(t, bid, name);
+            }}
+            onGoToAlbum={(t, bid, name) => {
+              setInfoOpen(false);
+              onGoToAlbum(t, bid, name);
+            }}
+            onOpenExternalUrl={onOpenExternalUrl}
+          />
+        )}
+
         <div className="expanded-hero-frame">
           <div
             className="expanded-hero-cover"

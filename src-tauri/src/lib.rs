@@ -13,6 +13,7 @@ pub fn run() {
         })
         .manage(ytmusic::StreamCache::default())
         .manage(ytmusic::LyricsCache::default())
+        .manage(ytmusic::TrackInfoCache::default())
         .invoke_handler(tauri::generate_handler![
             auth::get_ytm_account,
             auth::open_ytm_login,
@@ -24,6 +25,7 @@ pub fn run() {
             ytmusic::resolve_audio_stream,
             ytmusic::get_ytm_radio_mix,
             ytmusic::get_lyrics,
+            ytmusic::get_ytm_track_info,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

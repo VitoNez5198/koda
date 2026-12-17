@@ -17,6 +17,9 @@ interface TrackContextMenuProps {
   onCreatePlaylistWithTrack: (track: Track) => void;
   onRemoveFromCurrentPlaylist?: (track: Track, playlistId: string) => void;
   onRemoveFromQueue?: (track: Track) => void;
+  onGoToArtist?: (track: Track) => void;
+  onGoToAlbum?: (track: Track) => void;
+  onShowTrackInfo?: (track: Track) => void;
   onShareTrack: (track: Track) => void;
 }
 
@@ -36,6 +39,9 @@ export function TrackContextMenu({
   onCreatePlaylistWithTrack,
   onRemoveFromCurrentPlaylist,
   onRemoveFromQueue,
+  onGoToArtist,
+  onGoToAlbum,
+  onShowTrackInfo,
   onShareTrack,
 }: TrackContextMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -49,6 +55,11 @@ export function TrackContextMenu({
     !currentPlaylist?.pinnedLikes &&
     Boolean(currentPlaylist?.trackIds.includes(track.id)) &&
     Boolean(onRemoveFromCurrentPlaylist);
+  const hasArtist = Boolean(track.artist && track.artist !== "YouTube Music");
+  const hasAlbum = Boolean(track.album || track.albumBrowseId || track.videoId);
+  const showNavSection = Boolean(
+    (onGoToArtist && hasArtist) || (onGoToAlbum && hasAlbum) || onShowTrackInfo,
+  );
 
   useLayoutEffect(() => {
     const el = menuRef.current;
@@ -271,6 +282,54 @@ export function TrackContextMenu({
           </span>
           <span>Quitar de la cola</span>
         </button>
+      )}
+
+      {showNavSection && (
+        <>
+          <div className="context-menu__divider" />
+
+          {onGoToArtist && hasArtist && (
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              onClick={() => runAndClose(() => onGoToArtist(track))}
+            >
+              <span className="material-symbol" style={{ fontSize: 18 }}>
+                person
+              </span>
+              <span>Ir al artista</span>
+            </button>
+          )}
+
+          {onGoToAlbum && hasAlbum && (
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              onClick={() => runAndClose(() => onGoToAlbum(track))}
+            >
+              <span className="material-symbol" style={{ fontSize: 18 }}>
+                album
+              </span>
+              <span>Ir al álbum</span>
+            </button>
+          )}
+
+          {onShowTrackInfo && (
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              onClick={() => runAndClose(() => onShowTrackInfo(track))}
+            >
+              <span className="material-symbol" style={{ fontSize: 18 }}>
+                info
+              </span>
+              <span>Ver información</span>
+            </button>
+          )}
+        </>
       )}
 
       <div className="context-menu__divider" />

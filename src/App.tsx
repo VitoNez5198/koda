@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ExpandedPlayerView } from "./components/ExpandedPlayerView";
 import { FullscreenLyrics } from "./components/FullscreenLyrics";
@@ -13,6 +14,7 @@ import { LibrarySort, PlaylistContextMenu } from "./components/PlaylistContextMe
 import { SearchView } from "./components/SearchView";
 import { TopHeader, YtmAccount } from "./components/TopHeader";
 import { TrackContextMenu } from "./components/TrackContextMenu";
+import { TrackInfoCard } from "./components/TrackInfoCard";
 import {
   INITIAL_PLAYLISTS,
   INITIAL_TRACKS,
@@ -37,6 +39,7 @@ import {
   HomeShelf,
   SearchFilter,
   YtmSearchResult,
+  YtmTrackInfo,
   dtoToHomeShelf,
   dtoToMixCard,
   dtoToPlaylistItem,
@@ -46,6 +49,7 @@ import {
   getYtmLibrary,
   getYtmPlaylistTracks,
   getYtmRadioMix,
+  getYtmTrackInfo,
   resolveAudioStream,
   searchYtm,
 } from "./services/ytmusic";
@@ -225,6 +229,10 @@ export function App() {
   const [searchResults, setSearchResults] = useState<YtmSearchResult | null>(null);
   const [searchLoading, setSearchLoading] = useState<boolean>(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+
+  const [trackInfoById, setTrackInfoById] = useState<Record<string, YtmTrackInfo>>({});
+  const [trackInfoLoadingId, setTrackInfoLoadingId] = useState<string | null>(null);
+  const [infoModalTrack, setInfoModalTrack] = useState<Track | null>(null);
 
   const [queue, setQueue] = useState<Track[]>(INITIAL_TRACKS);
   const [queueIndex, setQueueIndex] = useState<number>(0);
@@ -598,6 +606,7 @@ export function App() {
     setAudioDurationSec(0);
     setLyricsFullscreenOpen(false);
     setExpandedPlayerOpen(false);
+    setInfoModalTrack(null);
     setContextMenu(null);
     setSearchQuery("");
     setSearchResults(null);
@@ -1405,6 +1414,9 @@ export function App() {
   const openPlaylistOrBrowseItem = async (item: PlaylistItem, autoPlay = false) => {
     setSearchQuery("");
     setExpandedShelf(null);
+    if (!autoPlay) {
+      setExpandedPlayerOpen(false);
+    }
     const existsInSidebar = playlists.some((p) => p.id === item.id);
     if (existsInSidebar) {
       setActivePlaylistId(item.id);
@@ -1454,6 +1466,21 @@ export function App() {
         ...prev,
         [item.browseId!]: tracks,
       }));
+      setActiveBrowseItem((prev) => {
+        if (!prev || prev.browseId !== item.browseId) return prev;
+        return {
+          ...prev,
+          title:
+            detail.title && detail.title !== "Lista de YouTube Music"
+              ? detail.title
+              : prev.title,
+          subtitle:
+            detail.subtitle && detail.subtitle !== "YouTube Music"
+              ? detail.subtitle
+              : prev.subtitle,
+          thumbnailUrl: prev.thumbnailUrl || detail.thumbnailUrl || undefined,
+        };
+      });
       if (autoPlay && tracks[0]) {
         void startTrackPlayback(tracks[0], {
           contextQueue: tracks,
@@ -1470,6 +1497,140 @@ export function App() {
     } finally {
       setPlaylistLoading(false);
     }
+  };
+
+  const trackInfoCacheRef = useRef<Record<string, YtmTrackInfo>>({});
+  trackInfoCacheRef.current = trackInfoById;
+
+  const loadTrackInfo = useCallback(async (track: Track): Promise<YtmTrackInfo | null> => {
+    const key = track.videoId || track.id;
+    const cached = trackInfoCacheRef.current[key];
+    if (cached) return cached;
+
+    setTrackInfoLoadingId(key);
+    try {
+      const info = await getYtmTrackInfo(
+        track.videoId || "",
+        track.title,
+        track.artist,
+        track.album || undefined,
+      );
+      setTrackInfoById((prev) => ({ ...prev, [key]: info }));
+      return info;
+    } catch {
+      return null;
+    } finally {
+      setTrackInfoLoadingId((curr) => (curr === key ? null : curr));
+    }
+  }, []);
+
+  const handleOpenExternalUrl = useCallback((url: string) => {
+    void openUrl(url).catch(() => {
+      window.open(url, "_blank", "noopener,noreferrer");
+    });
+  }, []);
+
+  const handleGoToArtist = async (
+    track: Track,
+    explicitBrowseId?: string,
+    explicitName?: string,
+  ) => {
+    setInfoModalTrack(null);
+    setExpandedPlayerOpen(false);
+    const key = track.videoId || track.id;
+    let info: YtmTrackInfo | null = trackInfoCacheRef.current[key] ?? null;
+    let browseId = explicitBrowseId || track.artistBrowseId || info?.artistBrowseId || undefined;
+
+    if (!browseId && track.videoId) {
+      info = await loadTrackInfo(track);
+      browseId = info?.artistBrowseId || undefined;
+    }
+
+    const artistTitle =
+      explicitName ||
+      info?.artists[0]?.name ||
+      track.artist.split(",")[0]?.trim() ||
+      "Artista";
+
+    if (browseId) {
+      void openPlaylistOrBrowseItem(
+        {
+          id: browseId,
+          browseId,
+          title: artistTitle,
+          subtitle: info?.artistSubtitle || "Artista · YouTube Music",
+          category: "artist",
+          coverGradient: track.coverGradient,
+          thumbnailUrl: info?.artistThumbnailUrl || undefined,
+          trackIds: [],
+        },
+        false,
+      );
+      return;
+    }
+
+    if (artistTitle && artistTitle !== "YouTube Music") {
+      setActivePlaylistId(null);
+      setActiveBrowseItem(null);
+      setExpandedShelf(null);
+      setSearchFilter("artists");
+      setSearchQuery(artistTitle);
+      return;
+    }
+
+    showToast("No hay página de artista disponible");
+  };
+
+  const handleGoToAlbum = async (
+    track: Track,
+    explicitBrowseId?: string,
+    explicitName?: string,
+  ) => {
+    setInfoModalTrack(null);
+    setExpandedPlayerOpen(false);
+    const key = track.videoId || track.id;
+    let info: YtmTrackInfo | null = trackInfoCacheRef.current[key] ?? null;
+    let browseId = explicitBrowseId || track.albumBrowseId || info?.albumBrowseId || undefined;
+
+    if (!browseId && track.videoId) {
+      info = await loadTrackInfo(track);
+      browseId = info?.albumBrowseId || undefined;
+    }
+
+    const albumTitle = explicitName || info?.albumName || track.album || "";
+
+    if (browseId) {
+      void openPlaylistOrBrowseItem(
+        {
+          id: browseId,
+          browseId,
+          title: albumTitle || "Álbum",
+          subtitle: info?.albumSubtitle || track.artist || "Álbum",
+          category: "album",
+          coverGradient: track.coverGradient,
+          thumbnailUrl: info?.albumThumbnailUrl || track.thumbnailUrl,
+          trackIds: [],
+        },
+        false,
+      );
+      return;
+    }
+
+    if (albumTitle) {
+      setActivePlaylistId(null);
+      setActiveBrowseItem(null);
+      setExpandedShelf(null);
+      setSearchFilter("albums");
+      setSearchQuery(`${albumTitle} ${track.artist.split(",")[0]?.trim() || ""}`.trim());
+      return;
+    }
+
+    showToast("Esta pista no tiene álbum asociado");
+  };
+
+  const handleShowTrackInfo = (track: Track) => {
+    setInfoModalTrack(track);
+    void loadTrackInfo(track);
   };
 
   const handlePlayMix = (mix?: MixCard) => {
@@ -2084,11 +2245,18 @@ export function App() {
             playlistLoading={playlistLoading}
             activeMenuTrackId={activeMenuTrackId}
             fullscreenOpen={lyricsFullscreenOpen}
+            qualityLabel={qualityLabel}
+            trackInfo={trackInfoById[currentTrack.videoId || currentTrack.id] ?? null}
+            trackInfoLoading={trackInfoLoadingId === (currentTrack.videoId || currentTrack.id)}
             onClose={() => setExpandedPlayerOpen(false)}
             onSeek={handleSeek}
             onChangeOffset={handleChangeLyricOffset}
             onResetOffset={handleResetLyricOffset}
             onOpenFullscreenLyrics={() => setLyricsFullscreenOpen(true)}
+            onRequestTrackInfo={(track) => void loadTrackInfo(track)}
+            onGoToArtist={(track, bid, name) => void handleGoToArtist(track, bid, name)}
+            onGoToAlbum={(track, bid, name) => void handleGoToAlbum(track, bid, name)}
+            onOpenExternalUrl={handleOpenExternalUrl}
             onSelectQueueTrack={(track, idx) =>
               void startTrackPlayback(track, { queueIndex: idx })
             }
@@ -2315,7 +2483,26 @@ export function App() {
           onCreatePlaylistWithTrack={handleCreatePlaylistWithTrack}
           onRemoveFromCurrentPlaylist={handleToggleTrackInPlaylist}
           onRemoveFromQueue={handleRemoveFromQueue}
+          onGoToArtist={(track) => void handleGoToArtist(track)}
+          onGoToAlbum={(track) => void handleGoToAlbum(track)}
+          onShowTrackInfo={handleShowTrackInfo}
           onShareTrack={handleShareTrack}
+        />
+      )}
+
+      {infoModalTrack && (
+        <TrackInfoCard
+          track={infoModalTrack}
+          info={trackInfoById[infoModalTrack.videoId || infoModalTrack.id] ?? null}
+          loading={trackInfoLoadingId === (infoModalTrack.videoId || infoModalTrack.id)}
+          qualityLabel={
+            infoModalTrack.id === currentTrack.id ? qualityLabel : undefined
+          }
+          variant="modal"
+          onClose={() => setInfoModalTrack(null)}
+          onGoToArtist={(track, bid, name) => void handleGoToArtist(track, bid, name)}
+          onGoToAlbum={(track, bid, name) => void handleGoToAlbum(track, bid, name)}
+          onOpenExternalUrl={handleOpenExternalUrl}
         />
       )}
 

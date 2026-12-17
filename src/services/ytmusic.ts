@@ -6,12 +6,41 @@ export type SearchFilter = "all" | "songs" | "albums" | "playlists" | "artists" 
 export interface YtmTrackDto {
   id: string;
   videoId: string;
+  artistBrowseId?: string;
+  albumBrowseId?: string;
   title: string;
   artist: string;
   album: string;
   durationSec: number;
   thumbnailUrl: string | null;
   playlistName: string;
+}
+
+export interface YtmArtistLink {
+  name: string;
+  browseId: string | null;
+  url: string | null;
+}
+
+export interface YtmTrackInfo {
+  videoId: string;
+  title: string;
+  artists: YtmArtistLink[];
+  artistName: string;
+  artistBrowseId: string | null;
+  artistSubtitle: string | null;
+  artistThumbnailUrl: string | null;
+  artistBio: string | null;
+  albumName: string | null;
+  albumBrowseId: string | null;
+  albumSubtitle: string | null;
+  albumThumbnailUrl: string | null;
+  genre: string | null;
+  year: number | null;
+  durationSec: number;
+  trackUrl: string;
+  artistUrl: string | null;
+  albumUrl: string | null;
 }
 
 export interface YtmCardDto {
@@ -134,6 +163,8 @@ export function dtoToTrack(dto: YtmTrackDto): Track {
   return {
     id: dto.id || dto.videoId,
     videoId: dto.videoId,
+    artistBrowseId: dto.artistBrowseId ?? undefined,
+    albumBrowseId: dto.albumBrowseId ?? undefined,
     title: dto.title,
     artist: dto.artist,
     album: dto.album,
@@ -245,5 +276,19 @@ export async function getLyrics(
     title,
     artist,
     durationSec,
+  });
+}
+
+export async function getYtmTrackInfo(
+  videoId: string,
+  titleHint?: string,
+  artistHint?: string,
+  albumHint?: string,
+): Promise<YtmTrackInfo> {
+  return invoke<YtmTrackInfo>("get_ytm_track_info", {
+    videoId,
+    titleHint,
+    artistHint,
+    albumHint,
   });
 }
