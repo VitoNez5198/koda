@@ -1,26 +1,45 @@
 mod auth;
+mod desktop;
 mod ytmusic;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    #[cfg(desktop)]
+    let builder = tauri::Builder::default().plugin(tauri_plugin_single_instance::init(
+        |app, _args, _cwd| {
+            desktop::show_main_window(app);
+        },
+    ));
+    #[cfg(not(desktop))]
+    let builder = tauri::Builder::default();
+
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .setup(|_| {
+        .manage(desktop::DesktopState::default())
+        .manage(ytmusic::StreamCache::default())
+        .manage(ytmusic::LyricsCache::default())
+        .manage(ytmusic::TrackInfoCache::default())
+        .manage(ytmusic::ArtistPageCache::default())
+        .setup(|app| {
+            desktop::setup_desktop(app)?;
             tauri::async_runtime::spawn(async {
                 ytmusic::warmup_visitor_data().await;
             });
             Ok(())
         })
-        .manage(ytmusic::StreamCache::default())
-        .manage(ytmusic::LyricsCache::default())
-        .manage(ytmusic::TrackInfoCache::default())
-        .manage(ytmusic::ArtistPageCache::default())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                desktop::handle_window_close_requested(window, api);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             auth::get_ytm_account,
             auth::open_ytm_login,
             auth::logout_ytm,
+            desktop::sync_desktop_settings,
+            desktop::sync_native_playback_state,
             ytmusic::get_ytm_library,
             ytmusic::get_ytm_home,
             ytmusic::get_ytm_playlist_tracks,

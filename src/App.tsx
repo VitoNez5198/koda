@@ -509,6 +509,8 @@ export function App() {
   const pendingInitialSeekRef = useRef<number | null>(null);
   const appSettingsRef = useRef<AppSettings>(appSettings);
   appSettingsRef.current = appSettings;
+  const accountConnectedRef = useRef<boolean>(account.connected);
+  accountConnectedRef.current = account.connected;
   const playbackSnapshotRef = useRef<StoredPlaybackSession>({
     currentTrack,
     queue,
@@ -1804,6 +1806,50 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (!isTauriRuntime()) return;
+
+    void invoke("sync_desktop_settings", {
+      minimizeToTray: appSettingsRef.current.minimizeToTray,
+      startWithWindows: appSettingsRef.current.startWithWindows,
+      startMinimized: appSettingsRef.current.startMinimized,
+      updateAutostart: false,
+    }).catch(() => {});
+
+    let unlisten: (() => void) | undefined;
+    listen<string>("koda-media-control", (event) => {
+      if (!accountConnectedRef.current) return;
+      switch (event.payload) {
+        case "toggle":
+          mediaHandlersRef.current.togglePlay();
+          break;
+        case "prev":
+          mediaHandlersRef.current.prev();
+          break;
+        case "next":
+          mediaHandlersRef.current.next();
+          break;
+      }
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void invoke("sync_native_playback_state", {
+      isPlaying: account.connected && isPlaying,
+      title: account.connected ? currentTrack.title : "",
+      artist: account.connected ? currentTrack.artist : "",
+    }).catch(() => {});
+  }, [account.connected, isPlaying, currentTrack.title, currentTrack.artist]);
+
+  useEffect(() => {
     if (currentTrack.videoId || !isPlaying) return;
     const timer = window.setInterval(() => {
       setCurrentTimeSec((prev) => {
@@ -1939,22 +1985,42 @@ export function App() {
   };
 
   const handleUpdateAppSettings = (patch: Partial<AppSettings>) => {
-    setAppSettings((prev) => {
-      const next: AppSettings = { ...prev, ...patch };
-      if (patch.startWithWindows === false) {
-        next.startMinimized = false;
+    const prevSettings = appSettingsRef.current;
+    const next: AppSettings = { ...prevSettings, ...patch };
+    if (patch.startWithWindows === false) {
+      next.startMinimized = false;
+    }
+    if (patch.audioQuality && patch.audioQuality !== prevSettings.audioQuality) {
+      streamCacheRef.current.clear();
+      standbyVideoIdRef.current = null;
+      if (!isPlaying) {
+        setQualityLabel(
+          patch.audioQuality === "128" ? "128 kbps AAC" : "256 kbps AAC",
+        );
       }
-      if (patch.audioQuality && patch.audioQuality !== prev.audioQuality) {
-        streamCacheRef.current.clear();
-        standbyVideoIdRef.current = null;
-        if (!isPlaying) {
-          setQualityLabel(
-            patch.audioQuality === "128" ? "128 kbps AAC" : "256 kbps AAC",
-          );
-        }
-      }
-      return next;
-    });
+    }
+    setAppSettings(next);
+
+    const desktopChanged =
+      patch.minimizeToTray !== undefined ||
+      patch.startWithWindows !== undefined ||
+      patch.startMinimized !== undefined;
+    const autostartChanged =
+      patch.startWithWindows !== undefined || patch.startMinimized !== undefined;
+
+    if (desktopChanged && isTauriRuntime()) {
+      void invoke("sync_desktop_settings", {
+        minimizeToTray: next.minimizeToTray,
+        startWithWindows: next.startWithWindows,
+        startMinimized: next.startMinimized,
+        updateAutostart: autostartChanged,
+      }).catch((err) => {
+        setAppSettings(prevSettings);
+        showToast(
+          formatErrorMessage(err, "No se pudo aplicar la configuración del sistema"),
+        );
+      });
+    }
   };
 
   const artistCacheRef = useRef<Record<string, YtmArtistPageDto>>({});
