@@ -31,6 +31,15 @@ interface ArtistViewProps {
   onCancelPrefetch?: () => void;
 }
 
+function normalizeSongKey(title: string): string {
+  return title
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
 function mergeArtistSongs(
   initial: YtmArtistTrackDto[],
   fetched: YtmArtistTrackDto[],
@@ -40,13 +49,48 @@ function mergeArtistSongs(
     initialByVid.set(item.track.videoId || item.track.id, item);
   }
 
+  const fetchedByVid = new Map<string, YtmArtistTrackDto>();
+  const fetchedByTitle = new Map<string, YtmArtistTrackDto>();
+  for (const item of fetched) {
+    const vid = item.track.videoId || item.track.id;
+    if (vid && !fetchedByVid.has(vid)) {
+      fetchedByVid.set(vid, item);
+    }
+    const titleKey = normalizeSongKey(item.track.title);
+    if (titleKey) {
+      const existing = fetchedByTitle.get(titleKey);
+      if (!existing || (existing.track.durationSec <= 0 && item.track.durationSec > 0)) {
+        fetchedByTitle.set(titleKey, item);
+      }
+    }
+  }
+
   const seen = new Set<string>();
   const merged: YtmArtistTrackDto[] = [];
 
   for (const item of initial) {
     const key = item.track.videoId || item.track.id;
-    if (key && !seen.has(key)) {
-      seen.add(key);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+
+    const match =
+      fetchedByVid.get(key) ?? fetchedByTitle.get(normalizeSongKey(item.track.title));
+    if (match) {
+      const matchVid = match.track.videoId || match.track.id;
+      if (matchVid) {
+        seen.add(matchVid);
+      }
+      merged.push({
+        ...item,
+        track: {
+          ...item.track,
+          durationSec:
+            item.track.durationSec > 0 ? item.track.durationSec : match.track.durationSec,
+          album: item.track.album || match.track.album,
+          albumBrowseId: item.track.albumBrowseId ?? match.track.albumBrowseId,
+        },
+      });
+    } else {
       merged.push(item);
     }
   }

@@ -519,11 +519,15 @@ fn parse_list_item_track(renderer: &Value, default_playlist: &str) -> Option<Ytm
     let mut duration_sec = renderer
         .get("fixedColumns")
         .and_then(|c| c.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|c| c.get("musicResponsiveListItemFixedColumnRenderer"))
-        .and_then(|r| r.get("text"))
-        .and_then(extract_runs_text)
-        .map(|s| parse_duration_str(&s))
+        .and_then(|arr| {
+            arr.iter().find_map(|col| {
+                col.get("musicResponsiveListItemFixedColumnRenderer")
+                    .and_then(|r| r.get("text"))
+                    .and_then(extract_runs_text)
+                    .map(|s| parse_duration_str(&s))
+                    .filter(|&d| d > 0)
+            })
+        })
         .unwrap_or(0);
 
     if let Some(runs) = cols
