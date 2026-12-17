@@ -130,7 +130,7 @@ input:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  padding: 6px 0 4px 18px;
+  padding: 0 0 0 18px;
   background: linear-gradient(180deg, rgba(16, 19, 28, 0.56) 0%, transparent 100%);
 }
 
@@ -278,6 +278,7 @@ input:focus-visible {
   position: relative;
   display: flex;
   align-items: center;
+  align-self: stretch;
   gap: 8px;
   flex-shrink: 0;
   height: 100%;
@@ -374,12 +375,14 @@ input:focus-visible {
 .win-controls {
   display: flex;
   align-items: stretch;
+  align-self: stretch;
   height: 100%;
 }
 
 .win-btn {
   width: 46px;
   height: 100%;
+  border-radius: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1161,10 +1164,20 @@ input:focus-visible {
   background: rgba(46, 51, 69, 0.62);
 }
 
+.mix-card--menu-open {
+  border-color: color-mix(in oklab, var(--accent) 55%, rgba(255, 255, 255, 0.24));
+  background: color-mix(in oklab, var(--accent) 12%, rgba(46, 51, 69, 0.68));
+}
+
 .mix-card__cover {
+  position: relative;
   width: 100%;
   aspect-ratio: 1;
   border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .mix-card__title {
@@ -4170,6 +4183,11 @@ input:focus-visible {
   background: color-mix(in oklab, var(--accent) 16%, rgba(24, 28, 40, 0.68));
 }
 
+.shelf-card--menu-open {
+  border-color: color-mix(in oklab, var(--accent) 55%, rgba(255, 255, 255, 0.24));
+  background: color-mix(in oklab, var(--accent) 12%, rgba(31, 36, 51, 0.72));
+}
+
 .shelf-card--grid {
   flex: initial;
   width: 100%;
@@ -4993,6 +5011,42 @@ input:focus-visible {
   align-items: center;
   justify-content: center;
   padding: 18px 0 12px;
+}
+
+.cover-placeholder {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.08), transparent 62%),
+    linear-gradient(145deg, rgba(20, 24, 36, 0.74), rgba(11, 14, 22, 0.88));
+  overflow: hidden;
+}
+
+.cover-placeholder--round {
+  border-radius: 9999px;
+}
+
+.cover-placeholder__halo {
+  position: absolute;
+  width: 72%;
+  height: 72%;
+  border-radius: 9999px;
+  background: radial-gradient(circle, var(--accent-glow) 0%, transparent 72%);
+  pointer-events: none;
+}
+
+.cover-placeholder__mark {
+  position: relative;
+  z-index: 1;
+  filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.42));
+}
+
+.cover-placeholder--sm .cover-placeholder__mark {
+  opacity: 0.92;
 }
 
 

@@ -5,6 +5,7 @@ import {
   PlaylistItem,
   formatPlaylistSubtitle,
 } from "../data/mockLibrary";
+import { CoverPlaceholder } from "./CoverPlaceholder";
 import { LIBRARY_SORT_OPTIONS, LibrarySort } from "./PlaylistContextMenu";
 
 export type LibraryFilter = "all" | "playlist" | "album";
@@ -251,11 +252,7 @@ export function LibrarySidebar({
               );
           const thumbKey = item.thumbnailUrl ? `${item.id}:${item.thumbnailUrl}` : "";
           const showThumbImg = Boolean(item.thumbnailUrl && !failedThumbs[thumbKey]);
-          const fallbackIcon = item.pinnedLikes
-            ? "favorite"
-            : item.category === "album"
-              ? "album"
-              : "queue_music";
+          const isArtist = item.category === "artist";
 
           return (
             <button
@@ -277,31 +274,32 @@ export function LibrarySidebar({
                 className={`library-thumb ${
                   item.pinnedLikes && !showThumbImg ? "library-thumb--likes" : ""
                 } ${collapsed && (isSelected || isPlaying) ? "library-thumb--active" : ""}`}
-                style={
-                  item.pinnedLikes && !showThumbImg
-                    ? undefined
-                    : { background: item.coverGradient }
-                }
+                style={{
+                  ...(item.pinnedLikes && !showThumbImg
+                    ? {}
+                    : { background: item.coverGradient }),
+                  ...(isArtist ? { borderRadius: "9999px" } : {}),
+                }}
               >
                 {showThumbImg ? (
                   <img
                     src={item.thumbnailUrl}
                     alt=""
-                    className="cover-img"
+                    className={`cover-img ${isArtist ? "cover-img--round" : ""}`}
                     referrerPolicy="no-referrer"
                     onError={() =>
                       setFailedThumbs((prev) => ({ ...prev, [thumbKey]: true }))
                     }
                   />
-                ) : (
+                ) : item.pinnedLikes ? (
                   <span
-                    className={`material-symbol ${
-                      item.pinnedLikes ? "material-symbol--filled" : "library-thumb__fallback"
-                    }`}
+                    className="material-symbol material-symbol--filled"
                     style={{ fontSize: 18 }}
                   >
-                    {fallbackIcon}
+                    favorite
                   </span>
+                ) : (
+                  <CoverPlaceholder size="sm" round={isArtist} />
                 )}
               </div>
 

@@ -18,14 +18,19 @@ export const LIBRARY_SORT_OPTIONS: {
 interface PlaylistContextMenuProps {
   playlist: PlaylistItem | null;
   sortOnly?: boolean;
+  source?: "sidebar" | "card";
   position: { x: number; y: number };
   isPinned: boolean;
+  inLibrary?: boolean;
+  canRemoveFromLibrary?: boolean;
   sortBy: LibrarySort;
   connected: boolean;
   onClose: () => void;
+  onOpenPlaylist?: (item: PlaylistItem) => void;
   onPlayPlaylist: (item: PlaylistItem) => void;
   onAddPlaylistToQueue: (item: PlaylistItem) => void;
   onTogglePin: (item: PlaylistItem) => void;
+  onToggleLibrary?: (item: PlaylistItem) => void;
   onChangeSort: (sort: LibrarySort) => void;
   onSharePlaylist: (item: PlaylistItem) => void;
   onDeleteLocalPlaylist: (item: PlaylistItem) => void;
@@ -36,14 +41,19 @@ interface PlaylistContextMenuProps {
 export function PlaylistContextMenu({
   playlist,
   sortOnly = false,
+  source = "sidebar",
   position,
   isPinned,
+  inLibrary = false,
+  canRemoveFromLibrary = false,
   sortBy,
   connected,
   onClose,
+  onOpenPlaylist,
   onPlayPlaylist,
   onAddPlaylistToQueue,
   onTogglePin,
+  onToggleLibrary,
   onChangeSort,
   onSharePlaylist,
   onDeleteLocalPlaylist,
@@ -147,6 +157,106 @@ export function PlaylistContextMenu({
     >
       {sortOnly ? (
         renderSortOptions()
+      ) : playlist && source === "card" ? (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-item"
+            onClick={() => runAndClose(() => (onOpenPlaylist ?? onPlayPlaylist)(playlist))}
+          >
+            <span className="material-symbol" style={{ fontSize: 18 }}>
+              open_in_new
+            </span>
+            <span>Abrir</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="menu-item"
+            onClick={() => runAndClose(() => onPlayPlaylist(playlist))}
+          >
+            <span className="material-symbol" style={{ fontSize: 18 }}>
+              play_arrow
+            </span>
+            <span>Reproducir</span>
+          </button>
+
+          {playlist.category !== "artist" && (
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              onClick={() => runAndClose(() => onAddPlaylistToQueue(playlist))}
+            >
+              <span className="material-symbol" style={{ fontSize: 18 }}>
+                queue_music
+              </span>
+              <span>Añadir a la cola</span>
+            </button>
+          )}
+
+          {!playlist.pinnedLikes && (
+            <>
+              <div className="context-menu__divider" />
+              {canRemoveFromLibrary ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu-item menu-item--danger"
+                  onClick={() => runAndClose(() => onToggleLibrary?.(playlist))}
+                >
+                  <span className="material-symbol" style={{ fontSize: 18 }}>
+                    bookmark_remove
+                  </span>
+                  <span>Quitar de Tu Biblioteca</span>
+                </button>
+              ) : inLibrary ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu-item menu-item--accent"
+                  disabled
+                >
+                  <span className="material-symbol material-symbol--filled" style={{ fontSize: 18 }}>
+                    library_add_check
+                  </span>
+                  <span>En Tu Biblioteca</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu-item"
+                  onClick={() => runAndClose(() => onToggleLibrary?.(playlist))}
+                >
+                  <span className="material-symbol" style={{ fontSize: 18 }}>
+                    library_add
+                  </span>
+                  <span>Añadir a Tu Biblioteca</span>
+                </button>
+              )}
+            </>
+          )}
+
+          {playlist.browseId && (
+            <>
+              <div className="context-menu__divider" />
+              <button
+                type="button"
+                role="menuitem"
+                className="menu-item"
+                onClick={() => runAndClose(() => onSharePlaylist(playlist))}
+              >
+                <span className="material-symbol" style={{ fontSize: 18 }}>
+                  share
+                </span>
+                <span>Compartir</span>
+              </button>
+            </>
+          )}
+        </>
       ) : playlist ? (
         <>
           <button
@@ -229,7 +339,7 @@ export function PlaylistContextMenu({
             )}
           </div>
 
-          {(playlist.browseId || (!playlist.browseId && !playlist.pinnedLikes)) && (
+          {(playlist.browseId || canRemoveFromLibrary || (!playlist.browseId && !playlist.pinnedLikes)) && (
             <>
               <div className="context-menu__divider" />
 
@@ -247,18 +357,33 @@ export function PlaylistContextMenu({
                 </button>
               )}
 
-              {!playlist.browseId && !playlist.pinnedLikes && (
+              {canRemoveFromLibrary ? (
                 <button
                   type="button"
                   role="menuitem"
                   className="menu-item menu-item--danger"
-                  onClick={() => runAndClose(() => onDeleteLocalPlaylist(playlist))}
+                  onClick={() => runAndClose(() => onToggleLibrary?.(playlist))}
                 >
                   <span className="material-symbol" style={{ fontSize: 18 }}>
-                    delete
+                    bookmark_remove
                   </span>
-                  <span>Eliminar playlist</span>
+                  <span>Quitar de Tu Biblioteca</span>
                 </button>
+              ) : (
+                !playlist.browseId &&
+                !playlist.pinnedLikes && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item menu-item--danger"
+                    onClick={() => runAndClose(() => onDeleteLocalPlaylist(playlist))}
+                  >
+                    <span className="material-symbol" style={{ fontSize: 18 }}>
+                      delete
+                    </span>
+                    <span>Eliminar playlist</span>
+                  </button>
+                )
               )}
             </>
           )}

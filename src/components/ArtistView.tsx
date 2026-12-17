@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { CoverPlaceholder } from "./CoverPlaceholder";
 import { PlaylistItem, Track, formatTime } from "../data/mockLibrary";
 import {
   YtmArtistCardDto,
@@ -22,11 +23,13 @@ interface ArtistViewProps {
   error: string | null;
   currentTrackId: string;
   activeMenuTrackId: string | null;
+  activeMenuBrowseId?: string | null;
   onPlayTrack: (track: Track, contextTracks?: Track[], index?: number) => void;
   onShuffleArtist: (tracks: Track[]) => void;
   onStartArtistMix: (seedTrack: Track) => void;
   onOpenBrowseItem: (item: PlaylistItem) => void;
   onOpenTrackMenu: (event: React.MouseEvent, track: Track) => void;
+  onOpenCardMenu?: (event: React.MouseEvent, item: PlaylistItem) => void;
   onPrefetchTrack?: (track: Track) => void;
   onCancelPrefetch?: () => void;
 }
@@ -160,20 +163,24 @@ function ArtistShelfRow({
   shelf,
   items,
   sortValue,
+  activeMenuBrowseId = null,
   failedThumbs,
   onMarkThumbFailed,
   onChangeSort,
   onExpandShelf,
   onOpenBrowseItem,
+  onOpenCardMenu,
 }: {
   shelf: YtmArtistShelfDto;
   items: YtmArtistCardDto[];
   sortValue: ReleaseSort;
+  activeMenuBrowseId?: string | null;
   failedThumbs: Record<string, boolean>;
   onMarkThumbFailed: (key: string) => void;
   onChangeSort: (sort: ReleaseSort) => void;
   onExpandShelf: () => void;
   onOpenBrowseItem: (item: PlaylistItem) => void;
+  onOpenCardMenu?: (event: React.MouseEvent, item: PlaylistItem) => void;
 }) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const [canLeft, setCanLeft] = useState(false);
@@ -280,18 +287,21 @@ function ArtistShelfRow({
           const isRound = isArtistCarousel || card.category === "artist";
           const thumbKey = `artist-c:${card.browseId}:${idx}:${card.thumbnailUrl ?? ""}`;
           const showImg = Boolean(card.thumbnailUrl && !failedThumbs[thumbKey]);
-          const fallbackIcon = isRound
-            ? "person"
-            : card.category === "album"
-              ? "album"
-              : "queue_music";
+          const isMenuOpen =
+            Boolean(activeMenuBrowseId) &&
+            (browseItem.browseId || browseItem.id) === activeMenuBrowseId;
 
           return (
             <button
               key={`${card.browseId}-${idx}`}
               type="button"
-              className="shelf-card"
+              className={`shelf-card ${isMenuOpen ? "shelf-card--menu-open" : ""}`}
               onClick={() => onOpenBrowseItem(browseItem)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onOpenCardMenu?.(e, browseItem);
+              }}
             >
               <div
                 className={`shelf-card__cover ${isRound ? "shelf-card__cover--round" : ""}`}
@@ -306,9 +316,7 @@ function ArtistShelfRow({
                     onError={() => onMarkThumbFailed(thumbKey)}
                   />
                 ) : (
-                  <span className="material-symbol shelf-thumb-fallback" style={{ fontSize: 32 }}>
-                    {fallbackIcon}
-                  </span>
+                  <CoverPlaceholder size="md" round={isRound} />
                 )}
               </div>
               <div className={`shelf-card__meta ${isRound ? "shelf-card__meta--center" : ""}`}>
@@ -331,11 +339,13 @@ export function ArtistView({
   error,
   currentTrackId,
   activeMenuTrackId,
+  activeMenuBrowseId = null,
   onPlayTrack,
   onShuffleArtist,
   onStartArtistMix,
   onOpenBrowseItem,
   onOpenTrackMenu,
+  onOpenCardMenu,
   onPrefetchTrack,
   onCancelPrefetch,
 }: ArtistViewProps) {
@@ -641,18 +651,23 @@ export function ArtistView({
               expandedShelf.shelf.kind === "artists" || card.category === "artist";
             const thumbKey = `artist-grid:${card.browseId}:${idx}:${card.thumbnailUrl ?? ""}`;
             const showImg = Boolean(card.thumbnailUrl && !failedThumbs[thumbKey]);
-            const fallbackIcon = isRound
-              ? "person"
-              : card.category === "album"
-                ? "album"
-                : "queue_music";
+            const isMenuOpen =
+              Boolean(activeMenuBrowseId) &&
+              (browseItem.browseId || browseItem.id) === activeMenuBrowseId;
 
             return (
               <button
                 key={`${card.browseId}-${idx}`}
                 type="button"
-                className="shelf-card shelf-card--grid"
+                className={`shelf-card shelf-card--grid ${
+                  isMenuOpen ? "shelf-card--menu-open" : ""
+                }`}
                 onClick={() => onOpenBrowseItem(browseItem)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onOpenCardMenu?.(e, browseItem);
+                }}
               >
                 <div
                   className={`shelf-card__cover ${isRound ? "shelf-card__cover--round" : ""}`}
@@ -667,12 +682,7 @@ export function ArtistView({
                       onError={() => markThumbFailed(thumbKey)}
                     />
                   ) : (
-                    <span
-                      className="material-symbol shelf-thumb-fallback"
-                      style={{ fontSize: 32 }}
-                    >
-                      {fallbackIcon}
-                    </span>
+                    <CoverPlaceholder size="md" round={isRound} />
                   )}
                 </div>
                 <div className={`shelf-card__meta ${isRound ? "shelf-card__meta--center" : ""}`}>
@@ -936,6 +946,7 @@ export function ArtistView({
             shelf={shelf}
             items={displayItems}
             sortValue={activeSort}
+            activeMenuBrowseId={activeMenuBrowseId}
             failedThumbs={failedThumbs}
             onMarkThumbFailed={markThumbFailed}
             onChangeSort={(next) =>
@@ -943,6 +954,7 @@ export function ArtistView({
             }
             onExpandShelf={() => void handleOpenExpandedShelf(shelf)}
             onOpenBrowseItem={onOpenBrowseItem}
+            onOpenCardMenu={onOpenCardMenu}
           />
         );
       })}

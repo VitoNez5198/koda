@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import playIcon from "../assets/icons/play.svg";
+import { CoverPlaceholder } from "./CoverPlaceholder";
 import {
   MixCard,
   PlaylistItem,
@@ -22,6 +23,7 @@ interface HomeViewProps {
   likedCount: number;
   connected: boolean;
   activeMenuTrackId: string | null;
+  activeMenuBrowseId?: string | null;
   onConnectAccount: () => void;
   onBackToHome: () => void;
   onOpenShelf: (shelf: HomeShelf | null) => void;
@@ -36,6 +38,7 @@ interface HomeViewProps {
     track: Track,
     playlist: PlaylistItem | null,
   ) => void;
+  onOpenCardMenu?: (event: React.MouseEvent, item: PlaylistItem) => void;
   onPrefetchTrack?: (track: Track) => void;
   onCancelPrefetch?: () => void;
 }
@@ -109,9 +112,7 @@ function TrackListRow({
               onError={onThumbError}
             />
           ) : (
-            <span className="material-symbol shelf-thumb-fallback" style={{ fontSize: 18 }}>
-              music_note
-            </span>
+            <CoverPlaceholder size="sm" />
           )}
         </div>
         <div className="track-row__info">
@@ -155,17 +156,20 @@ function ShelfCardButton({
   item,
   inGrid = false,
   currentTrackId,
+  activeMenuBrowseId = null,
   failedThumbs,
   onMarkThumbFailed,
   onOpenBrowseItem,
   onPlayTrack,
   onOpenTrackMenu,
+  onOpenCardMenu,
   onPrefetchTrack,
   onCancelPrefetch,
 }: {
   item: HomeShelfItem;
   inGrid?: boolean;
   currentTrackId: string;
+  activeMenuBrowseId?: string | null;
   failedThumbs: Record<string, boolean>;
   onMarkThumbFailed: (key: string) => void;
   onOpenBrowseItem: (card: PlaylistItem) => void;
@@ -175,6 +179,7 @@ function ShelfCardButton({
     track: Track,
     playlist: PlaylistItem | null,
   ) => void;
+  onOpenCardMenu?: (event: React.MouseEvent, item: PlaylistItem) => void;
   onPrefetchTrack?: (track: Track) => void;
   onCancelPrefetch?: () => void;
 }) {
@@ -209,9 +214,7 @@ function ShelfCardButton({
               onError={() => onMarkThumbFailed(thumbKey)}
             />
           ) : (
-            <span className="material-symbol shelf-thumb-fallback" style={{ fontSize: 32 }}>
-              music_note
-            </span>
+            <CoverPlaceholder size="md" />
           )}
           <span className="shelf-card__play-pill" aria-hidden="true">
             <span className="material-symbol material-symbol--filled" style={{ fontSize: 22 }}>
@@ -232,17 +235,21 @@ function ShelfCardButton({
     const isRound = card.category === "artist";
     const thumbKey = `shelf-c:${card.id}:${card.thumbnailUrl ?? ""}`;
     const showImg = Boolean(card.thumbnailUrl && !failedThumbs[thumbKey]);
-    const fallbackIcon = isRound
-      ? "person"
-      : card.category === "album"
-        ? "album"
-        : "queue_music";
+    const isMenuOpen =
+      Boolean(activeMenuBrowseId) && (card.browseId || card.id) === activeMenuBrowseId;
 
     return (
       <button
         type="button"
-        className={`shelf-card ${inGrid ? "shelf-card--grid" : ""}`}
+        className={`shelf-card ${inGrid ? "shelf-card--grid" : ""} ${
+          isMenuOpen ? "shelf-card--menu-open" : ""
+        }`}
         onClick={() => onOpenBrowseItem(card)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onOpenCardMenu?.(e, card);
+        }}
       >
         <div
           className={`shelf-card__cover ${isRound ? "shelf-card__cover--round" : ""}`}
@@ -257,9 +264,7 @@ function ShelfCardButton({
               onError={() => onMarkThumbFailed(thumbKey)}
             />
           ) : (
-            <span className="material-symbol shelf-thumb-fallback" style={{ fontSize: 32 }}>
-              {fallbackIcon}
-            </span>
+            <CoverPlaceholder size="md" round={isRound} />
           )}
         </div>
         <div className={`shelf-card__meta ${isRound ? "shelf-card__meta--center" : ""}`}>
@@ -277,6 +282,7 @@ function HomeShelfCarousel({
   shelf,
   currentTrackId,
   activeMenuTrackId,
+  activeMenuBrowseId = null,
   failedThumbs,
   onMarkThumbFailed,
   onOpenShelf,
@@ -284,12 +290,14 @@ function HomeShelfCarousel({
   onPlayTrack,
   onPlayShelfTracks,
   onOpenTrackMenu,
+  onOpenCardMenu,
   onPrefetchTrack,
   onCancelPrefetch,
 }: {
   shelf: HomeShelf;
   currentTrackId: string;
   activeMenuTrackId: string | null;
+  activeMenuBrowseId?: string | null;
   failedThumbs: Record<string, boolean>;
   onMarkThumbFailed: (key: string) => void;
   onOpenShelf: (shelf: HomeShelf) => void;
@@ -301,6 +309,7 @@ function HomeShelfCarousel({
     track: Track,
     playlist: PlaylistItem | null,
   ) => void;
+  onOpenCardMenu?: (event: React.MouseEvent, item: PlaylistItem) => void;
   onPrefetchTrack?: (track: Track) => void;
   onCancelPrefetch?: () => void;
 }) {
@@ -444,12 +453,7 @@ function HomeShelfCarousel({
                           onError={() => onMarkThumbFailed(thumbKey)}
                         />
                       ) : (
-                        <span
-                          className="material-symbol shelf-thumb-fallback"
-                          style={{ fontSize: 18 }}
-                        >
-                          music_note
-                        </span>
+                        <CoverPlaceholder size="sm" />
                       )}
                       <span className="shelf-track-row__play" aria-hidden="true">
                         <span
@@ -500,11 +504,13 @@ function HomeShelfCarousel({
                 key={key}
                 item={item}
                 currentTrackId={currentTrackId}
+                activeMenuBrowseId={activeMenuBrowseId}
                 failedThumbs={failedThumbs}
                 onMarkThumbFailed={onMarkThumbFailed}
                 onOpenBrowseItem={onOpenBrowseItem}
                 onPlayTrack={onPlayTrack}
                 onOpenTrackMenu={onOpenTrackMenu}
+                onOpenCardMenu={onOpenCardMenu}
                 onPrefetchTrack={onPrefetchTrack}
                 onCancelPrefetch={onCancelPrefetch}
               />
@@ -529,6 +535,7 @@ export function HomeView({
   likedCount,
   connected,
   activeMenuTrackId,
+  activeMenuBrowseId = null,
   onConnectAccount,
   onBackToHome,
   onOpenShelf,
@@ -539,6 +546,7 @@ export function HomeView({
   onSelectQuickItem,
   onOpenArtist,
   onOpenTrackMenu,
+  onOpenCardMenu,
   onPrefetchTrack,
   onCancelPrefetch,
 }: HomeViewProps) {
@@ -729,11 +737,13 @@ export function HomeView({
                 item={item}
                 inGrid
                 currentTrackId={currentTrackId}
+                activeMenuBrowseId={activeMenuBrowseId}
                 failedThumbs={failedThumbs}
                 onMarkThumbFailed={markThumbFailed}
                 onOpenBrowseItem={onOpenBrowseItem}
                 onPlayTrack={onPlayTrack}
                 onOpenTrackMenu={onOpenTrackMenu}
+                onOpenCardMenu={onOpenCardMenu}
                 onPrefetchTrack={onPrefetchTrack}
                 onCancelPrefetch={onCancelPrefetch}
               />
@@ -847,6 +857,11 @@ export function HomeView({
               type="button"
               className="quick-card"
               onClick={() => onSelectQuickItem(item)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onOpenCardMenu?.(e, item);
+              }}
             >
               <div className="quick-card__cover" style={{ background: item.coverGradient }}>
                 {showImg ? (
@@ -858,9 +873,7 @@ export function HomeView({
                     onError={() => markThumbFailed(qKey)}
                   />
                 ) : (
-                  <span className="material-symbol shelf-thumb-fallback" style={{ fontSize: 20 }}>
-                    queue_music
-                  </span>
+                  <CoverPlaceholder size="sm" />
                 )}
               </div>
               <div style={{ minWidth: 0 }}>
@@ -878,6 +891,7 @@ export function HomeView({
           shelf={shelf}
           currentTrackId={currentTrackId}
           activeMenuTrackId={activeMenuTrackId}
+          activeMenuBrowseId={activeMenuBrowseId}
           failedThumbs={failedThumbs}
           onMarkThumbFailed={markThumbFailed}
           onOpenShelf={(target) => onOpenShelf(target)}
@@ -885,6 +899,7 @@ export function HomeView({
           onPlayTrack={onPlayTrack}
           onPlayShelfTracks={onPlayShelfTracks}
           onOpenTrackMenu={onOpenTrackMenu}
+          onOpenCardMenu={onOpenCardMenu}
           onPrefetchTrack={onPrefetchTrack}
           onCancelPrefetch={onCancelPrefetch}
         />

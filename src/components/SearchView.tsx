@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import playIcon from "../assets/icons/play.svg";
+import { CoverPlaceholder } from "./CoverPlaceholder";
 import { PlaylistItem, Track, formatTime } from "../data/mockLibrary";
 import {
   SearchFilter,
@@ -21,10 +22,12 @@ interface SearchViewProps {
   error: string | null;
   currentTrackId: string;
   activeMenuTrackId: string | null;
+  activeMenuBrowseId?: string | null;
   onPlayTrack: (track: Track, contextTracks?: Track[], index?: number) => void;
   onOpenBrowseItem: (item: PlaylistItem) => void;
   onPlayBrowseItem: (item: PlaylistItem) => void;
   onOpenTrackMenu: (event: React.MouseEvent, track: Track) => void;
+  onOpenCardMenu?: (event: React.MouseEvent, item: PlaylistItem) => void;
   onPrefetchTrack?: (track: Track) => void;
   onCancelPrefetch?: () => void;
 }
@@ -60,10 +63,12 @@ export function SearchView({
   error,
   currentTrackId,
   activeMenuTrackId,
+  activeMenuBrowseId = null,
   onPlayTrack,
   onOpenBrowseItem,
   onPlayBrowseItem,
   onOpenTrackMenu,
+  onOpenCardMenu,
   onPrefetchTrack,
   onCancelPrefetch,
 }: SearchViewProps) {
@@ -253,9 +258,7 @@ export function SearchView({
                     onError={() => markThumbFailed(thumbKey)}
                   />
                 ) : (
-                  <span className="material-symbol shelf-thumb-fallback" style={{ fontSize: 18 }}>
-                    music_note
-                  </span>
+                  <CoverPlaceholder size="sm" />
                 )}
               </div>
               <div className="track-row__info">
@@ -310,12 +313,20 @@ export function SearchView({
         {cards.map((card) => {
           const thumbKey = `s-cd:${card.id}:${card.thumbnailUrl ?? ""}`;
           const showImg = Boolean(card.thumbnailUrl && !failedThumbs[thumbKey]);
+          const isMenuOpen =
+            Boolean(activeMenuBrowseId) &&
+            (card.browseId || card.id) === activeMenuBrowseId;
           return (
             <button
               key={card.id}
               type="button"
-              className="mix-card"
+              className={`mix-card ${isMenuOpen ? "mix-card--menu-open" : ""}`}
               onClick={() => onOpenBrowseItem(card)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onOpenCardMenu?.(e, card);
+              }}
             >
               <div className="mix-card__cover" style={{ background: card.coverGradient }}>
                 {showImg ? (
@@ -327,9 +338,7 @@ export function SearchView({
                     onError={() => markThumbFailed(thumbKey)}
                   />
                 ) : (
-                  <span className="material-symbol shelf-thumb-fallback" style={{ fontSize: 28 }}>
-                    {card.category === "album" ? "album" : "queue_music"}
-                  </span>
+                  <CoverPlaceholder size="md" />
                 )}
               </div>
               <div>
@@ -350,14 +359,23 @@ export function SearchView({
       </div>
       <div className="mixes-grid">
         {artistList.map((artist) => {
+          const browseItem = dtoToPlaylistItem(artist);
           const thumbKey = `s-ar:${artist.id}:${artist.thumbnailUrl ?? ""}`;
           const showImg = Boolean(artist.thumbnailUrl && !failedThumbs[thumbKey]);
+          const isMenuOpen =
+            Boolean(activeMenuBrowseId) &&
+            (browseItem.browseId || browseItem.id) === activeMenuBrowseId;
           return (
             <button
               key={artist.id}
               type="button"
-              className="mix-card"
-              onClick={() => onOpenBrowseItem(dtoToPlaylistItem(artist))}
+              className={`mix-card ${isMenuOpen ? "mix-card--menu-open" : ""}`}
+              onClick={() => onOpenBrowseItem(browseItem)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onOpenCardMenu?.(e, browseItem);
+              }}
             >
               <div
                 className="mix-card__cover mix-card__cover--round"
@@ -374,9 +392,7 @@ export function SearchView({
                     onError={() => markThumbFailed(thumbKey)}
                   />
                 ) : (
-                  <span className="material-symbol shelf-thumb-fallback" style={{ fontSize: 32 }}>
-                    person
-                  </span>
+                  <CoverPlaceholder size="md" round />
                 )}
               </div>
               <div>
@@ -464,6 +480,12 @@ export function SearchView({
                     onClick={() => {
                       if (topAsBrowseItem) onOpenBrowseItem(topAsBrowseItem);
                     }}
+                    onContextMenu={(e) => {
+                      if (!topAsBrowseItem) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenCardMenu?.(e, topAsBrowseItem);
+                    }}
                     onKeyDown={(e) => {
                       if (topAsBrowseItem && (e.key === "Enter" || e.key === " ")) {
                         e.preventDefault();
@@ -485,16 +507,7 @@ export function SearchView({
                           onError={() => markThumbFailed(topThumbKey)}
                         />
                       ) : (
-                        <span
-                          className="material-symbol shelf-thumb-fallback"
-                          style={{ fontSize: 34 }}
-                        >
-                          {top.kind === "Artista"
-                            ? "person"
-                            : top.kind === "Álbum"
-                              ? "album"
-                              : "music_note"}
-                        </span>
+                        <CoverPlaceholder size="lg" round={top.kind === "Artista"} />
                       )}
                     </div>
 
@@ -568,12 +581,7 @@ export function SearchView({
                                 onError={() => markThumbFailed(subKey)}
                               />
                             ) : (
-                              <span
-                                className="material-symbol shelf-thumb-fallback"
-                                style={{ fontSize: 18 }}
-                              >
-                                music_note
-                              </span>
+                              <CoverPlaceholder size="sm" />
                             )}
                             <span className="shelf-track-row__play" aria-hidden="true">
                               <span
@@ -646,12 +654,20 @@ export function SearchView({
                     const isRound = card.category === "artist";
                     const thumbKey = `more-c:${card.id}:${card.thumbnailUrl ?? ""}`;
                     const showImg = Boolean(card.thumbnailUrl && !failedThumbs[thumbKey]);
+                    const isMenuOpen =
+                      Boolean(activeMenuBrowseId) &&
+                      (card.browseId || card.id) === activeMenuBrowseId;
                     return (
                       <button
                         key={`more-c-${card.id}-${idx}`}
                         type="button"
-                        className="ytm-more-row"
+                        className={`ytm-more-row ${isMenuOpen ? "track-row--menu-open" : ""}`}
                         onClick={() => onOpenBrowseItem(card)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onOpenCardMenu?.(e, card);
+                        }}
                       >
                         <div
                           className={`ytm-more-row__cover ${
@@ -668,16 +684,7 @@ export function SearchView({
                               onError={() => markThumbFailed(thumbKey)}
                             />
                           ) : (
-                            <span
-                              className="material-symbol shelf-thumb-fallback"
-                              style={{ fontSize: 22 }}
-                            >
-                              {isRound
-                                ? "person"
-                                : card.category === "album"
-                                  ? "album"
-                                  : "queue_music"}
-                            </span>
+                            <CoverPlaceholder size="sm" round={isRound} />
                           )}
                         </div>
 
@@ -738,12 +745,7 @@ export function SearchView({
                             onError={() => markThumbFailed(thumbKey)}
                           />
                         ) : (
-                          <span
-                            className="material-symbol shelf-thumb-fallback"
-                            style={{ fontSize: 22 }}
-                          >
-                            music_note
-                          </span>
+                          <CoverPlaceholder size="sm" />
                         )}
                       </div>
 

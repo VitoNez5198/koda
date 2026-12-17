@@ -110,6 +110,47 @@ interface PlaylistContextMenuState {
   x: number;
   y: number;
   sortOnly?: boolean;
+  source?: "sidebar" | "card";
+}
+
+const SAVED_LIBRARY_KEY = "soniq.savedLibraryItems";
+
+function loadSavedLibraryItems(): PlaylistItem[] {
+  try {
+    const raw = localStorage.getItem(SAVED_LIBRARY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is PlaylistItem => Boolean(item?.id && item?.title),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveLibraryItems(items: PlaylistItem[]) {
+  try {
+    localStorage.setItem(SAVED_LIBRARY_KEY, JSON.stringify(items));
+  } catch {
+    // Almacenamiento local lleno o no disponible
+  }
+}
+
+function mergeLibraryPlaylists(
+  primary: PlaylistItem[],
+  saved: PlaylistItem[],
+  localOnes: PlaylistItem[],
+): PlaylistItem[] {
+  const seen = new Set<string>();
+  const out: PlaylistItem[] = [];
+  for (const item of [...primary, ...saved, ...localOnes]) {
+    const key = item.browseId || item.id;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
 }
 
 const VALID_LIBRARY_SORTS: LibrarySort[] = [
@@ -263,7 +304,12 @@ export function App() {
   const [loginPending, setLoginPending] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [playlists, setPlaylists] = useState<PlaylistItem[]>(INITIAL_PLAYLISTS);
+  const [savedLibraryItems, setSavedLibraryItems] = useState<PlaylistItem[]>(() =>
+    loadSavedLibraryItems(),
+  );
+  const [playlists, setPlaylists] = useState<PlaylistItem[]>(() =>
+    mergeLibraryPlaylists(INITIAL_PLAYLISTS, loadSavedLibraryItems(), []),
+  );
   const [homeTracks, setHomeTracks] = useState<Track[]>(INITIAL_TRACKS);
   const [quickAccess, setQuickAccess] = useState<PlaylistItem[]>(QUICK_ACCESS);
   const [mixes, setMixes] = useState<MixCard[]>(TODAY_MIXES);
@@ -382,6 +428,8 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const searchSessionIdRef = useRef<number>(0);
   const searchLoadingMoreRef = useRef<boolean>(false);
+  const savedLibraryItemsRef = useRef<PlaylistItem[]>(savedLibraryItems);
+  savedLibraryItemsRef.current = savedLibraryItems;
   const toastTimerRef = useRef<number | null>(null);
   const audioARef = useRef<HTMLAudioElement | null>(null);
   const audioBRef = useRef<HTMLAudioElement | null>(null);
@@ -610,7 +658,11 @@ export function App() {
           if (remoteItems.length > 0) {
             setPlaylists((prev) => {
               const localOnes = prev.filter((p) => p.id.startsWith("local-"));
-              return [...remoteItems, ...localOnes];
+              return mergeLibraryPlaylists(
+                remoteItems,
+                savedLibraryItemsRef.current,
+                localOnes,
+              );
             });
           }
         }
@@ -765,7 +817,9 @@ export function App() {
           void syncAccountData(true);
         } else {
           stopAllAudio();
-          setPlaylists(INITIAL_PLAYLISTS);
+          setPlaylists(
+            mergeLibraryPlaylists(INITIAL_PLAYLISTS, savedLibraryItemsRef.current, []),
+          );
           setHomeTracks(INITIAL_TRACKS);
           setQuickAccess(QUICK_ACCESS);
           setMixes(TODAY_MIXES);
@@ -1564,7 +1618,9 @@ export function App() {
   const handleLogout = async () => {
     setAuthError(null);
     stopAllAudio();
-    setPlaylists(INITIAL_PLAYLISTS);
+    setPlaylists(
+      mergeLibraryPlaylists(INITIAL_PLAYLISTS, savedLibraryItemsRef.current, []),
+    );
     setHomeTracks(INITIAL_TRACKS);
     setQuickAccess(QUICK_ACCESS);
     setMixes(TODAY_MIXES);
@@ -2163,6 +2219,7 @@ export function App() {
     event: React.MouseEvent,
     playlist: PlaylistItem | null,
     sortOnly = false,
+    source: "sidebar" | "card" = "sidebar",
   ) => {
     setContextMenu(null);
     if (event.type === "click") {
@@ -2172,6 +2229,7 @@ export function App() {
         x: rect.left,
         y: rect.bottom + 6,
         sortOnly,
+        source,
       });
       return;
     }
@@ -2181,7 +2239,47 @@ export function App() {
       x: event.clientX,
       y: event.clientY,
       sortOnly,
+      source,
     });
+  };
+
+  const handleToggleLibraryItem = (item: PlaylistItem) => {
+    const key = item.browseId || item.id;
+    if (!key) return;
+    const isSaved = savedLibraryItemsRef.current.some(
+      (p) => (p.browseId || p.id) === key,
+    );
+
+    if (isSaved) {
+      const nextSaved = savedLibraryItemsRef.current.filter(
+        (p) => (p.browseId || p.id) !== key,
+      );
+      savedLibraryItemsRef.current = nextSaved;
+      setSavedLibraryItems(nextSaved);
+      saveLibraryItems(nextSaved);
+      setPlaylists((prev) => prev.filter((p) => (p.browseId || p.id) !== key));
+      showToast("Quitado de Tu Biblioteca");
+      return;
+    }
+
+    const alreadyInLibrary = playlists.some((p) => (p.browseId || p.id) === key);
+    if (alreadyInLibrary) {
+      showToast("Ya está en Tu Biblioteca");
+      return;
+    }
+
+    const normalizedItem: PlaylistItem = {
+      ...item,
+      id: item.id || key,
+      browseId: item.browseId ?? key,
+      pinnedLikes: false,
+    };
+    const nextSaved = [normalizedItem, ...savedLibraryItemsRef.current];
+    savedLibraryItemsRef.current = nextSaved;
+    setSavedLibraryItems(nextSaved);
+    saveLibraryItems(nextSaved);
+    setPlaylists((prev) => mergeLibraryPlaylists(prev, [normalizedItem], []));
+    showToast("Añadido a Tu Biblioteca");
   };
 
   const handleChangeLibrarySort = (sort: LibrarySort) => {
@@ -2722,7 +2820,11 @@ export function App() {
           sortBy={librarySort}
           pinnedIds={pinnedLibraryIds}
           selectedId={activePlaylistId}
-          activeMenuPlaylistId={playlistContextMenu?.playlist?.id ?? null}
+          activeMenuPlaylistId={
+            playlistContextMenu?.source !== "card"
+              ? (playlistContextMenu?.playlist?.id ?? null)
+              : null
+          }
           playingPlaylistName={currentTrack.playlistName}
           likedCount={likedIds.length}
           connected={account.connected}
@@ -2796,6 +2898,13 @@ export function App() {
                 error={searchError}
                 currentTrackId={currentTrack.id}
                 activeMenuTrackId={activeMenuTrackId}
+                activeMenuBrowseId={
+                  playlistContextMenu?.source === "card"
+                    ? (playlistContextMenu.playlist?.browseId ??
+                      playlistContextMenu.playlist?.id ??
+                      null)
+                    : null
+                }
                 onPlayTrack={(track, contextTracks, idx) =>
                   void startTrackPlayback(track, {
                     contextQueue: contextTracks ?? [track],
@@ -2807,6 +2916,7 @@ export function App() {
                 onOpenBrowseItem={(item) => void openPlaylistOrBrowseItem(item, false)}
                 onPlayBrowseItem={(item) => void openPlaylistOrBrowseItem(item, true)}
                 onOpenTrackMenu={(e, track) => openTrackMenu(e, track, null, false)}
+                onOpenCardMenu={(e, item) => openPlaylistMenu(e, item, false, "card")}
                 onPrefetchTrack={schedulePrefetchTrack}
                 onCancelPrefetch={cancelPrefetchTrack}
               />
@@ -2819,6 +2929,13 @@ export function App() {
                 error={artistError}
                 currentTrackId={currentTrack.id}
                 activeMenuTrackId={activeMenuTrackId}
+                activeMenuBrowseId={
+                  playlistContextMenu?.source === "card"
+                    ? (playlistContextMenu.playlist?.browseId ??
+                      playlistContextMenu.playlist?.id ??
+                      null)
+                    : null
+                }
                 onPlayTrack={(track, contextTracks, idx) =>
                   void startTrackPlayback(track, {
                     contextQueue: contextTracks ?? [track],
@@ -2849,6 +2966,7 @@ export function App() {
                 }
                 onOpenBrowseItem={(item) => void openPlaylistOrBrowseItem(item, false)}
                 onOpenTrackMenu={(e, track) => openTrackMenu(e, track, null, false)}
+                onOpenCardMenu={(e, item) => openPlaylistMenu(e, item, false, "card")}
                 onPrefetchTrack={schedulePrefetchTrack}
                 onCancelPrefetch={cancelPrefetchTrack}
               />
@@ -2866,6 +2984,13 @@ export function App() {
                 likedCount={likedIds.length}
                 connected={account.connected}
                 activeMenuTrackId={activeMenuTrackId}
+                activeMenuBrowseId={
+                  playlistContextMenu?.source === "card"
+                    ? (playlistContextMenu.playlist?.browseId ??
+                      playlistContextMenu.playlist?.id ??
+                      null)
+                    : null
+                }
                 onConnectAccount={() => void handleLoginGoogle(false)}
                 onBackToHome={() => {
                   setExpandedShelf(null);
@@ -2913,6 +3038,7 @@ export function App() {
                 onOpenTrackMenu={(e, track, playlist) =>
                   openTrackMenu(e, track, playlist, false)
                 }
+                onOpenCardMenu={(e, item) => openPlaylistMenu(e, item, false, "card")}
                 onPrefetchTrack={schedulePrefetchTrack}
                 onCancelPrefetch={cancelPrefetchTrack}
               />
@@ -3081,32 +3207,52 @@ export function App() {
         />
       )}
 
-      {playlistContextMenu && (
-        <PlaylistContextMenu
-          playlist={playlistContextMenu.playlist}
-          sortOnly={playlistContextMenu.sortOnly}
-          position={{ x: playlistContextMenu.x, y: playlistContextMenu.y }}
-          isPinned={
-            playlistContextMenu.playlist
-              ? pinnedLibraryIds.includes(playlistContextMenu.playlist.id)
-              : false
-          }
-          sortBy={librarySort}
-          connected={account.connected}
-          onClose={() => setPlaylistContextMenu(null)}
-          onPlayPlaylist={(item) => {
-            setExpandedPlayerOpen(false);
-            void openPlaylistOrBrowseItem(item, true);
-          }}
-          onAddPlaylistToQueue={(item) => void handleAddPlaylistToQueue(item)}
-          onTogglePin={handleTogglePinPlaylist}
-          onChangeSort={handleChangeLibrarySort}
-          onSharePlaylist={handleSharePlaylist}
-          onDeleteLocalPlaylist={handleDeleteLocalPlaylist}
-          onCreatePlaylist={handleCreatePlaylist}
-          onSyncLibrary={() => void syncAccountData(true)}
-        />
-      )}
+      {playlistContextMenu && (() => {
+        const targetKey = playlistContextMenu.playlist
+          ? playlistContextMenu.playlist.browseId || playlistContextMenu.playlist.id
+          : "";
+        const canRemove = Boolean(
+          targetKey &&
+            savedLibraryItems.some((p) => (p.browseId || p.id) === targetKey),
+        );
+        const inLibrary = Boolean(
+          targetKey && playlists.some((p) => (p.browseId || p.id) === targetKey),
+        );
+        return (
+          <PlaylistContextMenu
+            playlist={playlistContextMenu.playlist}
+            sortOnly={playlistContextMenu.sortOnly}
+            source={playlistContextMenu.source}
+            position={{ x: playlistContextMenu.x, y: playlistContextMenu.y }}
+            isPinned={
+              playlistContextMenu.playlist
+                ? pinnedLibraryIds.includes(playlistContextMenu.playlist.id)
+                : false
+            }
+            inLibrary={inLibrary}
+            canRemoveFromLibrary={canRemove}
+            sortBy={librarySort}
+            connected={account.connected}
+            onClose={() => setPlaylistContextMenu(null)}
+            onOpenPlaylist={(item) => {
+              setExpandedPlayerOpen(false);
+              void openPlaylistOrBrowseItem(item, false);
+            }}
+            onPlayPlaylist={(item) => {
+              setExpandedPlayerOpen(false);
+              void openPlaylistOrBrowseItem(item, true);
+            }}
+            onAddPlaylistToQueue={(item) => void handleAddPlaylistToQueue(item)}
+            onTogglePin={handleTogglePinPlaylist}
+            onToggleLibrary={handleToggleLibraryItem}
+            onChangeSort={handleChangeLibrarySort}
+            onSharePlaylist={handleSharePlaylist}
+            onDeleteLocalPlaylist={handleDeleteLocalPlaylist}
+            onCreatePlaylist={handleCreatePlaylist}
+            onSyncLibrary={() => void syncAccountData(true)}
+          />
+        );
+      })()}
         </>
       )}
 
