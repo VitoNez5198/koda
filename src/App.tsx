@@ -5,6 +5,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, Update } from "@tauri-apps/plugin-updater";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArtistView } from "./components/ArtistView";
 import { ExpandedPlayerView } from "./components/ExpandedPlayerView";
 import { FullscreenLyrics } from "./components/FullscreenLyrics";
 import { HomeView } from "./components/HomeView";
@@ -42,6 +43,7 @@ import {
 import {
   HomeShelf,
   SearchFilter,
+  YtmArtistPageDto,
   YtmSearchResult,
   YtmTrackInfo,
   dtoToHomeShelf,
@@ -49,6 +51,7 @@ import {
   dtoToPlaylistItem,
   dtoToTrack,
   getLyrics,
+  getYtmArtistPage,
   getYtmHome,
   getYtmLibrary,
   getYtmPlaylistTracks,
@@ -98,6 +101,12 @@ const VALID_LIBRARY_SORTS: LibrarySort[] = [
   "tracks",
 ];
 
+interface ActiveArtistRef {
+  browseId: string;
+  name: string;
+  thumbnailUrl?: string;
+}
+
 interface NavEntry {
   key: string;
   expandedPlayerOpen: boolean;
@@ -105,6 +114,7 @@ interface NavEntry {
   searchFilter: SearchFilter;
   activePlaylistId: string | null;
   activeBrowseItem: PlaylistItem | null;
+  activeArtist: ActiveArtistRef | null;
   expandedShelf: HomeShelf | null;
 }
 
@@ -115,6 +125,7 @@ const HOME_NAV_ENTRY: NavEntry = {
   searchFilter: "all",
   activePlaylistId: null,
   activeBrowseItem: null,
+  activeArtist: null,
   expandedShelf: null,
 };
 
@@ -124,12 +135,16 @@ function buildNavKey(state: {
   searchFilter: SearchFilter;
   activeBrowseItem: PlaylistItem | null;
   activePlaylistId: string | null;
+  activeArtist: ActiveArtistRef | null;
   expandedShelf: HomeShelf | null;
 }): string {
   if (state.expandedPlayerOpen) return "expanded";
   const trimmedQuery = state.searchQuery.trim();
   if (trimmedQuery.length > 0) {
     return `search::${state.searchFilter}::${trimmedQuery.toLowerCase()}`;
+  }
+  if (state.activeArtist) {
+    return `artist::${state.activeArtist.browseId}`;
   }
   if (state.activeBrowseItem) {
     return `browse::${state.activeBrowseItem.browseId || state.activeBrowseItem.id}`;
@@ -242,6 +257,10 @@ export function App() {
 
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
   const [activeBrowseItem, setActiveBrowseItem] = useState<PlaylistItem | null>(null);
+  const [activeArtist, setActiveArtist] = useState<ActiveArtistRef | null>(null);
+  const [artistPagesById, setArtistPagesById] = useState<Record<string, YtmArtistPageDto>>({});
+  const [artistLoading, setArtistLoading] = useState<boolean>(false);
+  const [artistError, setArtistError] = useState<string | null>(null);
   const [ytmTracksByBrowseId, setYtmTracksByBrowseId] = useState<Record<string, Track[]>>({});
   const [playlistLoading, setPlaylistLoading] = useState<boolean>(false);
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>("all");
@@ -678,6 +697,8 @@ export function App() {
     setExpandedShelf(null);
     setActivePlaylistId(null);
     setActiveBrowseItem(null);
+    setActiveArtist(null);
+    setArtistError(null);
     isRestoringNavRef.current = true;
     setNavHistory([HOME_NAV_ENTRY]);
     setNavIndex(0);
@@ -1479,9 +1500,66 @@ export function App() {
     }));
   };
 
+  const artistCacheRef = useRef<Record<string, YtmArtistPageDto>>({});
+  artistCacheRef.current = artistPagesById;
+
+  const openArtistPage = useCallback(
+    async (browseId: string, name: string, thumbnailUrl?: string) => {
+      setSearchQuery("");
+      setExpandedShelf(null);
+      setActivePlaylistId(null);
+      setActiveBrowseItem(null);
+      setExpandedPlayerOpen(false);
+      setArtistError(null);
+      setActiveArtist({ browseId, name, thumbnailUrl });
+
+      const cached = artistCacheRef.current[browseId];
+      if (cached) {
+        setActiveArtist({
+          browseId: cached.browseId,
+          name: cached.name || name,
+          thumbnailUrl: cached.avatarUrl || thumbnailUrl,
+        });
+        return;
+      }
+
+      setArtistLoading(true);
+      try {
+        const page = await getYtmArtistPage(browseId);
+        setArtistPagesById((prev) => ({
+          ...prev,
+          [browseId]: page,
+          [page.browseId]: page,
+        }));
+        setActiveArtist((curr) =>
+          curr && curr.browseId === browseId
+            ? {
+                browseId: page.browseId,
+                name: page.name || curr.name,
+                thumbnailUrl: page.avatarUrl || curr.thumbnailUrl,
+              }
+            : curr,
+        );
+      } catch (err) {
+        setArtistError(
+          formatErrorMessage(err, "No se pudo cargar la página del artista"),
+        );
+      } finally {
+        setArtistLoading(false);
+      }
+    },
+    [],
+  );
+
   const openPlaylistOrBrowseItem = async (item: PlaylistItem, autoPlay = false) => {
+    if (item.category === "artist" && item.browseId && !autoPlay) {
+      void openArtistPage(item.browseId, item.title, item.thumbnailUrl);
+      return;
+    }
+
     setSearchQuery("");
     setExpandedShelf(null);
+    setActiveArtist(null);
     if (!autoPlay) {
       setExpandedPlayerOpen(false);
     }
@@ -1620,18 +1698,10 @@ export function App() {
       "Artista";
 
     if (browseId) {
-      void openPlaylistOrBrowseItem(
-        {
-          id: browseId,
-          browseId,
-          title: artistTitle,
-          subtitle: info?.artistSubtitle || "Artista · YouTube Music",
-          category: "artist",
-          coverGradient: track.coverGradient,
-          thumbnailUrl: info?.artistThumbnailUrl || undefined,
-          trackIds: [],
-        },
-        false,
+      void openArtistPage(
+        browseId,
+        artistTitle,
+        info?.artistThumbnailUrl || undefined,
       );
       return;
     }
@@ -1640,6 +1710,7 @@ export function App() {
       setExpandedPlayerOpen(false);
       setActivePlaylistId(null);
       setActiveBrowseItem(null);
+      setActiveArtist(null);
       setExpandedShelf(null);
       setSearchFilter("artists");
       setSearchQuery(artistTitle);
@@ -1687,6 +1758,7 @@ export function App() {
       setExpandedPlayerOpen(false);
       setActivePlaylistId(null);
       setActiveBrowseItem(null);
+      setActiveArtist(null);
       setExpandedShelf(null);
       setSearchFilter("albums");
       setSearchQuery(`${albumTitle} ${track.artist.split(",")[0]?.trim() || ""}`.trim());
@@ -2108,6 +2180,7 @@ export function App() {
       searchFilter,
       activeBrowseItem,
       activePlaylistId,
+      activeArtist,
       expandedShelf,
     });
     const nextEntry: NavEntry = {
@@ -2117,6 +2190,7 @@ export function App() {
       searchFilter,
       activePlaylistId,
       activeBrowseItem,
+      activeArtist,
       expandedShelf,
     };
 
@@ -2127,6 +2201,7 @@ export function App() {
     if (curr && curr.key === key) {
       if (
         curr.activeBrowseItem !== activeBrowseItem ||
+        curr.activeArtist !== activeArtist ||
         curr.expandedShelf !== expandedShelf
       ) {
         const updated = [...currHistory];
@@ -2158,6 +2233,7 @@ export function App() {
     searchFilter,
     activePlaylistId,
     activeBrowseItem,
+    activeArtist,
     expandedShelf,
   ]);
 
@@ -2171,6 +2247,7 @@ export function App() {
     setSearchFilter(entry.searchFilter);
     setActivePlaylistId(entry.activePlaylistId);
     setActiveBrowseItem(entry.activeBrowseItem);
+    setActiveArtist(entry.activeArtist);
     setExpandedShelf(entry.expandedShelf);
   }, []);
 
@@ -2454,6 +2531,7 @@ export function App() {
                 setExpandedShelf(null);
                 setActivePlaylistId(null);
                 setActiveBrowseItem(null);
+                setActiveArtist(null);
               }
             }}
             searchInputRef={searchInputRef}
@@ -2463,6 +2541,7 @@ export function App() {
               setExpandedShelf(null);
               setActivePlaylistId(null);
               setActiveBrowseItem(null);
+              setActiveArtist(null);
             }}
             canGoBack={canGoBack}
             canGoForward={canGoForward}
@@ -2574,6 +2653,48 @@ export function App() {
                 }
                 onOpenBrowseItem={(item) => void openPlaylistOrBrowseItem(item, false)}
                 onPlayBrowseItem={(item) => void openPlaylistOrBrowseItem(item, true)}
+                onOpenTrackMenu={(e, track) => openTrackMenu(e, track, null, false)}
+                onPrefetchTrack={schedulePrefetchTrack}
+                onCancelPrefetch={cancelPrefetchTrack}
+              />
+            ) : activeArtist ? (
+              <ArtistView
+                artistPage={artistPagesById[activeArtist.browseId] ?? null}
+                fallbackName={activeArtist.name}
+                fallbackThumbnail={activeArtist.thumbnailUrl}
+                loading={artistLoading}
+                error={artistError}
+                currentTrackId={currentTrack.id}
+                activeMenuTrackId={activeMenuTrackId}
+                onPlayTrack={(track, contextTracks, idx) =>
+                  void startTrackPlayback(track, {
+                    contextQueue: contextTracks ?? [track],
+                    queueIndex: idx,
+                    mode: contextTracks && contextTracks.length > 1 ? "collection" : "radio",
+                    openExpanded: true,
+                  })
+                }
+                onShuffleArtist={(tracks) => {
+                  if (tracks.length === 0) return;
+                  shuffleRef.current = true;
+                  setShuffle(true);
+                  const idx = Math.floor(Math.random() * tracks.length);
+                  void startTrackPlayback(tracks[idx], {
+                    contextQueue: tracks,
+                    queueIndex: idx,
+                    mode: "collection",
+                    openExpanded: true,
+                  });
+                }}
+                onStartArtistMix={(seedTrack) =>
+                  void startTrackPlayback(seedTrack, {
+                    contextQueue: [seedTrack],
+                    queueIndex: 0,
+                    mode: "radio",
+                    openExpanded: true,
+                  })
+                }
+                onOpenBrowseItem={(item) => void openPlaylistOrBrowseItem(item, false)}
                 onOpenTrackMenu={(e, track) => openTrackMenu(e, track, null, false)}
                 onPrefetchTrack={schedulePrefetchTrack}
                 onCancelPrefetch={cancelPrefetchTrack}

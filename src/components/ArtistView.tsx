@@ -1,0 +1,848 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { PlaylistItem, Track, formatTime } from "../data/mockLibrary";
+import {
+  YtmArtistCardDto,
+  YtmArtistPageDto,
+  YtmArtistShelfDto,
+  YtmArtistTrackDto,
+  artistCardToPlaylistItem,
+  dtoToTrack,
+  getYtmArtistCollection,
+  getYtmArtistSongs,
+} from "../services/ytmusic";
+
+type SongSort = "popularity" | "az" | "duration";
+type ReleaseSort = "newest" | "oldest" | "az";
+
+interface ArtistViewProps {
+  artistPage: YtmArtistPageDto | null;
+  fallbackName: string;
+  fallbackThumbnail?: string;
+  loading: boolean;
+  error: string | null;
+  currentTrackId: string;
+  activeMenuTrackId: string | null;
+  onPlayTrack: (track: Track, contextTracks?: Track[], index?: number) => void;
+  onShuffleArtist: (tracks: Track[]) => void;
+  onStartArtistMix: (seedTrack: Track) => void;
+  onOpenBrowseItem: (item: PlaylistItem) => void;
+  onOpenTrackMenu: (event: React.MouseEvent, track: Track) => void;
+  onPrefetchTrack?: (track: Track) => void;
+  onCancelPrefetch?: () => void;
+}
+
+function sortArtistSongs(
+  items: YtmArtistTrackDto[],
+  sortBy: SongSort,
+): YtmArtistTrackDto[] {
+  const indexed = items.map((item, idx) => ({ item, idx }));
+  indexed.sort((a, b) => {
+    if (sortBy === "az") {
+      return a.item.track.title.localeCompare(b.item.track.title, "es", {
+        sensitivity: "base",
+      });
+    }
+    if (sortBy === "duration") {
+      const diff = b.item.track.durationSec - a.item.track.durationSec;
+      return diff !== 0 ? diff : a.idx - b.idx;
+    }
+    const popDiff = b.item.playCountScore - a.item.playCountScore;
+    return popDiff !== 0 ? popDiff : a.idx - b.idx;
+  });
+  return indexed.map((entry) => entry.item);
+}
+
+function sortArtistCards(
+  items: YtmArtistCardDto[],
+  sortBy: ReleaseSort,
+): YtmArtistCardDto[] {
+  const indexed = items.map((item, idx) => ({ item, idx }));
+  indexed.sort((a, b) => {
+    if (sortBy === "az") {
+      return a.item.title.localeCompare(b.item.title, "es", {
+        sensitivity: "base",
+      });
+    }
+    const yearA = a.item.year ?? (sortBy === "newest" ? -1 : 9999);
+    const yearB = b.item.year ?? (sortBy === "newest" ? -1 : 9999);
+    if (yearA !== yearB) {
+      return sortBy === "newest" ? yearB - yearA : yearA - yearB;
+    }
+    return a.idx - b.idx;
+  });
+  return indexed.map((entry) => entry.item);
+}
+
+function ArtistShelfRow({
+  shelf,
+  items,
+  sortValue,
+  failedThumbs,
+  onMarkThumbFailed,
+  onChangeSort,
+  onExpandShelf,
+  onOpenBrowseItem,
+}: {
+  shelf: YtmArtistShelfDto;
+  items: YtmArtistCardDto[];
+  sortValue: ReleaseSort;
+  failedThumbs: Record<string, boolean>;
+  onMarkThumbFailed: (key: string) => void;
+  onChangeSort: (sort: ReleaseSort) => void;
+  onExpandShelf: () => void;
+  onOpenBrowseItem: (item: PlaylistItem) => void;
+}) {
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const [canLeft, setCanLeft] = useState(false);
+  const [canRight, setCanRight] = useState(false);
+
+  const isReleaseShelf = shelf.kind === "albums" || shelf.kind === "singles";
+  const isArtistCarousel = shelf.kind === "artists";
+
+  const updateScrollButtons = () => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    setCanLeft(el.scrollLeft > 4);
+    setCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  };
+
+  useEffect(() => {
+    updateScrollButtons();
+    const handleResize = () => updateScrollButtons();
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, [items.length, sortValue]);
+
+  const scrollByPage = (direction: -1 | 1) => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    el.scrollBy({
+      left: direction * Math.max(320, el.clientWidth * 0.8),
+      behavior: "smooth",
+    });
+  };
+
+  return (
+    <section className="artist-shelf" aria-label={shelf.title}>
+      <div className="section-head">
+        <div className="artist-shelf__title-wrap">
+          <h2 className="section-title">{shelf.title}</h2>
+          {isReleaseShelf && (
+            <div className="artist-sort-pills" role="group" aria-label={`Ordenar ${shelf.title}`}>
+              {(
+                [
+                  { id: "newest", label: "Más recientes" },
+                  { id: "oldest", label: "Más antiguos" },
+                  { id: "az", label: "A–Z" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`artist-sort-pill ${
+                    sortValue === opt.id ? "artist-sort-pill--active" : ""
+                  }`}
+                  onClick={() => onChangeSort(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="shelf-nav-controls">
+          {(shelf.moreBrowseId || items.length > 4) && (
+            <button
+              type="button"
+              className="shelf-more-btn"
+              onClick={onExpandShelf}
+            >
+              Más
+            </button>
+          )}
+          <button
+            type="button"
+            className="shelf-arrow-btn"
+            aria-label={`Desplazar ${shelf.title} a la izquierda`}
+            disabled={!canLeft}
+            onClick={() => scrollByPage(-1)}
+          >
+            <span className="material-symbol" style={{ fontSize: 18 }}>
+              chevron_left
+            </span>
+          </button>
+          <button
+            type="button"
+            className="shelf-arrow-btn"
+            aria-label={`Desplazar ${shelf.title} a la derecha`}
+            disabled={!canRight}
+            onClick={() => scrollByPage(1)}
+          >
+            <span className="material-symbol" style={{ fontSize: 18 }}>
+              chevron_right
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <div
+        ref={scrollerRef}
+        className="shelf-carousel scroller"
+        onScroll={updateScrollButtons}
+      >
+        {items.map((card, idx) => {
+          const browseItem = artistCardToPlaylistItem(card);
+          const isRound = isArtistCarousel || card.category === "artist";
+          const thumbKey = `artist-c:${card.browseId}:${idx}:${card.thumbnailUrl ?? ""}`;
+          const showImg = Boolean(card.thumbnailUrl && !failedThumbs[thumbKey]);
+          const fallbackIcon = isRound
+            ? "person"
+            : card.category === "album"
+              ? "album"
+              : "queue_music";
+
+          return (
+            <button
+              key={`${card.browseId}-${idx}`}
+              type="button"
+              className="shelf-card"
+              onClick={() => onOpenBrowseItem(browseItem)}
+            >
+              <div
+                className={`shelf-card__cover ${isRound ? "shelf-card__cover--round" : ""}`}
+                style={{ background: browseItem.coverGradient }}
+              >
+                {showImg ? (
+                  <img
+                    src={card.thumbnailUrl!}
+                    alt=""
+                    className={`cover-img ${isRound ? "cover-img--round" : ""}`}
+                    referrerPolicy="no-referrer"
+                    onError={() => onMarkThumbFailed(thumbKey)}
+                  />
+                ) : (
+                  <span className="material-symbol shelf-thumb-fallback" style={{ fontSize: 32 }}>
+                    {fallbackIcon}
+                  </span>
+                )}
+              </div>
+              <div className={`shelf-card__meta ${isRound ? "shelf-card__meta--center" : ""}`}>
+                <h3 className="mix-card__title">{card.title}</h3>
+                <span className="mix-card__sub">{card.subtitle}</span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+export function ArtistView({
+  artistPage,
+  fallbackName,
+  fallbackThumbnail,
+  loading,
+  error,
+  currentTrackId,
+  activeMenuTrackId,
+  onPlayTrack,
+  onShuffleArtist,
+  onStartArtistMix,
+  onOpenBrowseItem,
+  onOpenTrackMenu,
+  onPrefetchTrack,
+  onCancelPrefetch,
+}: ArtistViewProps) {
+  const [bioExpanded, setBioExpanded] = useState(false);
+  const [songSort, setSongSort] = useState<SongSort>("popularity");
+  const [allSongs, setAllSongs] = useState<YtmArtistTrackDto[] | null>(null);
+  const [songsLoading, setSongsLoading] = useState(false);
+  const [songsVisibleCount, setSongsVisibleCount] = useState(5);
+  const [shelfSorts, setShelfSorts] = useState<Record<string, ReleaseSort>>({});
+  const [expandedShelf, setExpandedShelf] = useState<{
+    shelf: YtmArtistShelfDto;
+    items: YtmArtistCardDto[];
+    loading: boolean;
+  } | null>(null);
+  const [expandedVisibleCount, setExpandedVisibleCount] = useState(24);
+  const [failedThumbs, setFailedThumbs] = useState<Record<string, boolean>>({});
+
+  const songsSentinelRef = useRef<HTMLDivElement | null>(null);
+  const gridSentinelRef = useRef<HTMLDivElement | null>(null);
+
+  const artistId = artistPage?.browseId ?? fallbackName;
+
+  useEffect(() => {
+    setBioExpanded(false);
+    setSongSort("popularity");
+    setAllSongs(null);
+    setSongsLoading(false);
+    setSongsVisibleCount(5);
+    setShelfSorts({});
+    setExpandedShelf(null);
+    setExpandedVisibleCount(24);
+  }, [artistId]);
+
+  const markThumbFailed = (key: string) =>
+    setFailedThumbs((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+
+  const rawSongs = useMemo(
+    () => allSongs ?? artistPage?.topSongs ?? [],
+    [allSongs, artistPage?.topSongs],
+  );
+
+  const sortedSongs = useMemo(
+    () => sortArtistSongs(rawSongs, songSort),
+    [rawSongs, songSort],
+  );
+
+  const visibleSongs = useMemo(
+    () => sortedSongs.slice(0, songsVisibleCount),
+    [sortedSongs, songsVisibleCount],
+  );
+
+  const sortedPlayableTracks = useMemo(
+    () => sortedSongs.map((entry) => dtoToTrack(entry.track)),
+    [sortedSongs],
+  );
+
+  useEffect(() => {
+    const el = songsSentinelRef.current;
+    if (!el || songsVisibleCount <= 5 || songsVisibleCount >= sortedSongs.length) {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setSongsVisibleCount((prev) => Math.min(sortedSongs.length, prev + 15));
+        }
+      },
+      { rootMargin: "180px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [songsVisibleCount, sortedSongs.length]);
+
+  useEffect(() => {
+    const el = gridSentinelRef.current;
+    if (!el || !expandedShelf || expandedVisibleCount >= expandedShelf.items.length) {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setExpandedVisibleCount((prev) =>
+            Math.min(expandedShelf.items.length, prev + 16),
+          );
+        }
+      },
+      { rootMargin: "220px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [expandedShelf, expandedVisibleCount]);
+
+  const handleExpandAllSongs = async () => {
+    if (!artistPage) return;
+    if (allSongs) {
+      setSongsVisibleCount(Math.min(allSongs.length, 20));
+      return;
+    }
+    if (!artistPage.songsBrowseId) {
+      setSongsVisibleCount(artistPage.topSongs.length);
+      return;
+    }
+    setSongsLoading(true);
+    try {
+      const fetched = await getYtmArtistSongs(
+        artistPage.songsBrowseId,
+        artistPage.songsParams,
+        artistPage.name,
+        artistPage.browseId,
+      );
+      if (fetched.length > 0) {
+        setAllSongs(fetched);
+        setSongsVisibleCount(Math.min(fetched.length, 20));
+      } else {
+        setSongsVisibleCount(artistPage.topSongs.length);
+      }
+    } catch {
+      setSongsVisibleCount(artistPage.topSongs.length);
+    } finally {
+      setSongsLoading(false);
+    }
+  };
+
+  const handleOpenExpandedShelf = async (shelf: YtmArtistShelfDto) => {
+    setExpandedVisibleCount(24);
+    setExpandedShelf({
+      shelf,
+      items: shelf.items,
+      loading: Boolean(shelf.moreBrowseId),
+    });
+
+    if (!shelf.moreBrowseId) return;
+    try {
+      const defaultCat =
+        shelf.kind === "artists"
+          ? "artist"
+          : shelf.kind === "albums" || shelf.kind === "singles"
+            ? "album"
+            : "playlist";
+      const fetched = await getYtmArtistCollection(
+        shelf.moreBrowseId,
+        shelf.moreParams,
+        defaultCat,
+      );
+      setExpandedShelf((curr) => {
+        if (!curr || curr.shelf.id !== shelf.id) return curr;
+        return {
+          shelf,
+          items: fetched.length > 0 ? fetched : shelf.items,
+          loading: false,
+        };
+      });
+    } catch {
+      setExpandedShelf((curr) =>
+        curr && curr.shelf.id === shelf.id ? { ...curr, loading: false } : curr,
+      );
+    }
+  };
+
+  const artistName = artistPage?.name || fallbackName;
+  const heroBg = artistPage?.bannerUrl || artistPage?.avatarUrl || fallbackThumbnail;
+  const bio = artistPage?.description?.trim() ?? "";
+  const canCollapseBio = bio.length > 160;
+
+  if (loading && !artistPage) {
+    return (
+      <main className="glass-pane center-pane scroller">
+        <div className="artist-hero artist-hero--loading">
+          {fallbackThumbnail && (
+            <img
+              src={fallbackThumbnail}
+              alt=""
+              className="artist-hero__bg"
+              referrerPolicy="no-referrer"
+            />
+          )}
+          <div className="artist-hero__scrim" />
+          <div className="artist-hero__content">
+            <div className="hero-eyebrow">ARTISTA</div>
+            <h1 className="artist-hero__title">{artistName}</h1>
+            <div className="artist-loading-row">
+              <span className="material-symbol spin-icon" style={{ fontSize: 18 }}>
+                progress_activity
+              </span>
+              <span>Cargando perfil y discografía de YouTube Music…</span>
+            </div>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  if (error && !artistPage) {
+    return (
+      <main className="glass-pane center-pane scroller">
+        <div className="empty-state-card">
+          <span className="material-symbol" style={{ fontSize: 34 }}>
+            error_outline
+          </span>
+          <p>{error}</p>
+        </div>
+      </main>
+    );
+  }
+
+  if (expandedShelf) {
+    const isRelease =
+      expandedShelf.shelf.kind === "albums" ||
+      expandedShelf.shelf.kind === "singles";
+    const activeSort: ReleaseSort =
+      shelfSorts[expandedShelf.shelf.id] ?? (isRelease ? "newest" : "az");
+    const sortedGrid = isRelease
+      ? sortArtistCards(expandedShelf.items, activeSort)
+      : expandedShelf.items;
+    const visibleGrid = sortedGrid.slice(0, expandedVisibleCount);
+
+    return (
+      <main className="glass-pane center-pane scroller">
+        <div className="artist-expanded-head">
+          <button
+            type="button"
+            className="secondary-btn"
+            onClick={() => setExpandedShelf(null)}
+          >
+            <span className="material-symbol" style={{ fontSize: 16 }}>
+              arrow_back
+            </span>
+            <span>Volver a {artistName}</span>
+          </button>
+
+          <div className="artist-expanded-title-row">
+            <div>
+              <div className="hero-eyebrow">{artistName}</div>
+              <h1 className="playlist-view-title">{expandedShelf.shelf.title}</h1>
+            </div>
+
+            {isRelease && (
+              <div className="artist-sort-pills" role="group" aria-label="Ordenar lanzamientos">
+                {(
+                  [
+                    { id: "newest", label: "Más recientes" },
+                    { id: "oldest", label: "Más antiguos" },
+                    { id: "az", label: "A–Z" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`artist-sort-pill ${
+                      activeSort === opt.id ? "artist-sort-pill--active" : ""
+                    }`}
+                    onClick={() =>
+                      setShelfSorts((prev) => ({
+                        ...prev,
+                        [expandedShelf.shelf.id]: opt.id,
+                      }))
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {expandedShelf.loading && (
+          <div className="artist-loading-row">
+            <span className="material-symbol spin-icon" style={{ fontSize: 17 }}>
+              progress_activity
+            </span>
+            <span>Cargando catálogo completo…</span>
+          </div>
+        )}
+
+        <div className="artist-grid">
+          {visibleGrid.map((card, idx) => {
+            const browseItem = artistCardToPlaylistItem(card);
+            const isRound =
+              expandedShelf.shelf.kind === "artists" || card.category === "artist";
+            const thumbKey = `artist-grid:${card.browseId}:${idx}:${card.thumbnailUrl ?? ""}`;
+            const showImg = Boolean(card.thumbnailUrl && !failedThumbs[thumbKey]);
+            const fallbackIcon = isRound
+              ? "person"
+              : card.category === "album"
+                ? "album"
+                : "queue_music";
+
+            return (
+              <button
+                key={`${card.browseId}-${idx}`}
+                type="button"
+                className="shelf-card shelf-card--grid"
+                onClick={() => onOpenBrowseItem(browseItem)}
+              >
+                <div
+                  className={`shelf-card__cover ${isRound ? "shelf-card__cover--round" : ""}`}
+                  style={{ background: browseItem.coverGradient }}
+                >
+                  {showImg ? (
+                    <img
+                      src={card.thumbnailUrl!}
+                      alt=""
+                      className={`cover-img ${isRound ? "cover-img--round" : ""}`}
+                      referrerPolicy="no-referrer"
+                      onError={() => markThumbFailed(thumbKey)}
+                    />
+                  ) : (
+                    <span
+                      className="material-symbol shelf-thumb-fallback"
+                      style={{ fontSize: 32 }}
+                    >
+                      {fallbackIcon}
+                    </span>
+                  )}
+                </div>
+                <div className={`shelf-card__meta ${isRound ? "shelf-card__meta--center" : ""}`}>
+                  <h3 className="mix-card__title">{card.title}</h3>
+                  <span className="mix-card__sub">{card.subtitle}</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        <div ref={gridSentinelRef} style={{ height: 12 }} />
+      </main>
+    );
+  }
+
+  return (
+    <main className="glass-pane center-pane scroller">
+      <section className="artist-hero" aria-label={artistName}>
+        {heroBg && (
+          <img
+            src={heroBg}
+            alt=""
+            className="artist-hero__bg"
+            referrerPolicy="no-referrer"
+          />
+        )}
+        <div className="artist-hero__scrim" />
+
+        <div className="artist-hero__content">
+          <h1 className="artist-hero__title">{artistName}</h1>
+
+          {artistPage?.monthlyListeners && (
+            <div className="artist-hero__listeners">
+              {artistPage.monthlyListeners}
+            </div>
+          )}
+
+          {bio && (
+            <div className="artist-hero__bio-wrap">
+              <p
+                className={`artist-hero__bio ${
+                  !bioExpanded && canCollapseBio ? "artist-hero__bio--clamped" : ""
+                }`}
+              >
+                {bio}
+              </p>
+              {canCollapseBio && (
+                <button
+                  type="button"
+                  className="artist-hero__bio-toggle"
+                  onClick={() => setBioExpanded((prev) => !prev)}
+                >
+                  {bioExpanded ? "MENOS" : "MÁS"}
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="artist-hero__actions">
+            <button
+              type="button"
+              className="primary-cta"
+              disabled={sortedPlayableTracks.length === 0}
+              onClick={() => onShuffleArtist(sortedPlayableTracks)}
+            >
+              <span className="material-symbol" style={{ fontSize: 18 }}>
+                shuffle
+              </span>
+              <span>Aleatorio</span>
+            </button>
+
+            <button
+              type="button"
+              className="secondary-btn"
+              disabled={sortedPlayableTracks.length === 0}
+              onClick={() => {
+                if (sortedPlayableTracks[0]) {
+                  onStartArtistMix(sortedPlayableTracks[0]);
+                }
+              }}
+            >
+              <span className="material-symbol" style={{ fontSize: 18 }}>
+                podcasts
+              </span>
+              <span>Mix</span>
+            </button>
+
+            {artistPage?.subscribers && (
+              <span className="artist-sub-badge">{artistPage.subscribers}</span>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {sortedSongs.length > 0 && (
+        <section className="artist-songs-section" aria-label="Canciones más populares">
+          <div className="section-head">
+            <h2 className="section-title">Canciones más populares</h2>
+            <div className="artist-sort-pills" role="group" aria-label="Ordenar canciones">
+              {(
+                [
+                  { id: "popularity", label: "Popularidad" },
+                  { id: "az", label: "A–Z" },
+                  { id: "duration", label: "Duración" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`artist-sort-pill ${
+                    songSort === opt.id ? "artist-sort-pill--active" : ""
+                  }`}
+                  onClick={() => setSongSort(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="artist-songs-list">
+            {visibleSongs.map((entry, idx) => {
+              const track = dtoToTrack(entry.track);
+              const isCurrent = track.id === currentTrackId;
+              const isMenuOpen = track.id === activeMenuTrackId;
+              const thumbKey = `artist-t:${track.id}:${track.thumbnailUrl ?? ""}`;
+              const showImg = Boolean(track.thumbnailUrl && !failedThumbs[thumbKey]);
+
+              return (
+                <div
+                  key={`${track.id}-${idx}`}
+                  role="button"
+                  tabIndex={0}
+                  className={`artist-song-row ${isCurrent ? "artist-song-row--active" : ""} ${
+                    isMenuOpen ? "track-row--menu-open" : ""
+                  }`}
+                  onClick={() => onPlayTrack(track, sortedPlayableTracks, idx)}
+                  onMouseEnter={() => onPrefetchTrack?.(track)}
+                  onMouseLeave={() => onCancelPrefetch?.()}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onPlayTrack(track, sortedPlayableTracks, idx);
+                    }
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onOpenTrackMenu(e, track);
+                  }}
+                >
+                  <span className="artist-song-row__index">{idx + 1}</span>
+
+                  <div
+                    className="artist-song-row__thumb"
+                    style={{ background: track.coverGradient }}
+                  >
+                    {showImg && (
+                      <img
+                        src={track.thumbnailUrl}
+                        alt=""
+                        className="cover-img"
+                        referrerPolicy="no-referrer"
+                        onError={() => markThumbFailed(thumbKey)}
+                      />
+                    )}
+                    <span className="track-play-badge" aria-hidden="true">
+                      <span
+                        className="material-symbol material-symbol--filled"
+                        style={{ fontSize: 18 }}
+                      >
+                        play_arrow
+                      </span>
+                    </span>
+                  </div>
+
+                  <div className="artist-song-row__title-col">
+                    <div className="artist-song-row__title">{track.title}</div>
+                  </div>
+
+                  <div className="artist-song-row__plays">
+                    {entry.playCountText || ""}
+                  </div>
+
+                  <div className="artist-song-row__album">
+                    {track.album && track.albumBrowseId ? (
+                      <button
+                        type="button"
+                        className="artist-song-album-link"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenBrowseItem({
+                            id: track.albumBrowseId!,
+                            browseId: track.albumBrowseId,
+                            title: track.album,
+                            subtitle: `Álbum · ${artistName}`,
+                            category: "album",
+                            coverGradient: track.coverGradient,
+                            thumbnailUrl: track.thumbnailUrl,
+                            trackIds: [],
+                          });
+                        }}
+                      >
+                        {track.album}
+                      </button>
+                    ) : (
+                      <span>{track.album}</span>
+                    )}
+                  </div>
+
+                  <div className="track-row__actions">
+                    {track.durationSec > 0 && (
+                      <span className="track-row__duration">
+                        {formatTime(track.durationSec)}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="track-more-btn"
+                      aria-label={`Opciones para ${track.title}`}
+                      title="Más opciones"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenTrackMenu(e, track);
+                      }}
+                    >
+                      <span className="material-symbol" style={{ fontSize: 18 }}>
+                        more_horiz
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div ref={songsSentinelRef} style={{ height: 4 }} />
+
+          {(songsVisibleCount <= 5 &&
+            (Boolean(artistPage?.songsBrowseId) || sortedSongs.length > 5)) && (
+            <button
+              type="button"
+              className="secondary-btn artist-songs-more-btn"
+              disabled={songsLoading}
+              onClick={() => void handleExpandAllSongs()}
+            >
+              {songsLoading ? "Cargando canciones…" : "Mostrar todas las canciones"}
+            </button>
+          )}
+        </section>
+      )}
+
+      {(artistPage?.shelves ?? []).map((shelf) => {
+        const isRelease = shelf.kind === "albums" || shelf.kind === "singles";
+        const activeSort: ReleaseSort =
+          shelfSorts[shelf.id] ?? (isRelease ? "newest" : "az");
+        const displayItems = isRelease
+          ? sortArtistCards(shelf.items, activeSort)
+          : shelf.items;
+
+        return (
+          <ArtistShelfRow
+            key={shelf.id}
+            shelf={shelf}
+            items={displayItems}
+            sortValue={activeSort}
+            failedThumbs={failedThumbs}
+            onMarkThumbFailed={markThumbFailed}
+            onChangeSort={(next) =>
+              setShelfSorts((prev) => ({ ...prev, [shelf.id]: next }))
+            }
+            onExpandShelf={() => void handleOpenExpandedShelf(shelf)}
+            onOpenBrowseItem={onOpenBrowseItem}
+          />
+        );
+      })}
+    </main>
+  );
+}

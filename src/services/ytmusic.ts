@@ -125,6 +125,45 @@ export interface YtmPlaylistDetail {
   tracks: YtmTrackDto[];
 }
 
+export interface YtmArtistTrackDto {
+  track: YtmTrackDto;
+  playCountText: string | null;
+  playCountScore: number;
+}
+
+export interface YtmArtistCardDto {
+  id: string;
+  browseId: string;
+  title: string;
+  subtitle: string;
+  category: string;
+  thumbnailUrl: string | null;
+  year: number | null;
+}
+
+export interface YtmArtistShelfDto {
+  id: string;
+  title: string;
+  kind: string;
+  moreBrowseId: string | null;
+  moreParams: string | null;
+  items: YtmArtistCardDto[];
+}
+
+export interface YtmArtistPageDto {
+  browseId: string;
+  name: string;
+  description: string | null;
+  monthlyListeners: string | null;
+  subscribers: string | null;
+  bannerUrl: string | null;
+  avatarUrl: string | null;
+  topSongs: YtmArtistTrackDto[];
+  songsBrowseId: string | null;
+  songsParams: string | null;
+  shelves: YtmArtistShelfDto[];
+}
+
 export interface ResolvedStream {
   url: string;
   qualityLabel: string;
@@ -209,6 +248,28 @@ export function dtoToMixCard(dto: YtmCardDto): MixCard {
   };
 }
 
+export function artistCardToPlaylistItem(card: YtmArtistCardDto): PlaylistItem {
+  const category =
+    card.category === "album"
+      ? "album"
+      : card.category === "mix"
+        ? "mix"
+        : card.category === "artist"
+          ? "artist"
+          : "playlist";
+  return {
+    id: card.browseId || card.id,
+    browseId: card.browseId,
+    title: card.title,
+    subtitle: card.subtitle,
+    category,
+    coverGradient: pickGradient(card.browseId || card.title),
+    thumbnailUrl: card.thumbnailUrl ?? undefined,
+    pinnedLikes: false,
+    trackIds: [],
+  };
+}
+
 export function dtoToHomeShelf(dto: YtmHomeShelfDto): HomeShelf {
   return {
     id: dto.id,
@@ -290,5 +351,35 @@ export async function getYtmTrackInfo(
     titleHint,
     artistHint,
     albumHint,
+  });
+}
+
+export async function getYtmArtistPage(browseId: string): Promise<YtmArtistPageDto> {
+  return invoke<YtmArtistPageDto>("get_ytm_artist_page", { browseId });
+}
+
+export async function getYtmArtistSongs(
+  browseId: string,
+  params: string | null | undefined,
+  artistName: string,
+  artistBrowseId: string,
+): Promise<YtmArtistTrackDto[]> {
+  return invoke<YtmArtistTrackDto[]>("get_ytm_artist_songs", {
+    browseId,
+    params: params ?? null,
+    artistName,
+    artistBrowseId,
+  });
+}
+
+export async function getYtmArtistCollection(
+  browseId: string,
+  params?: string | null,
+  defaultCategory?: string,
+): Promise<YtmArtistCardDto[]> {
+  return invoke<YtmArtistCardDto[]>("get_ytm_artist_collection", {
+    browseId,
+    params: params ?? null,
+    defaultCategory: defaultCategory ?? null,
   });
 }
