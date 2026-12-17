@@ -1639,10 +1639,12 @@ struct RadioCandidate {
     artist_keys: Vec<String>,
     year: Option<u32>,
     is_verified: bool,
+    is_atv: bool,
 }
 
 struct RadioPanelParsed {
     seed_artist_browse_id: Option<String>,
+    seed_album_browse_id: Option<String>,
     seed_artist_keys: Vec<String>,
     seed_year: Option<u32>,
     seed_ids: HashSet<String>,
@@ -1685,8 +1687,11 @@ fn split_artist_fallback(raw: &str) -> Vec<String> {
     keys
 }
 
-fn extract_renderer_byline_meta(item: &Value) -> (Option<String>, Vec<String>, Option<u32>) {
+fn extract_renderer_byline_meta(
+    item: &Value,
+) -> (Option<String>, Option<String>, Vec<String>, Option<u32>) {
     let mut primary_artist_browse_id: Option<String> = None;
+    let mut album_browse_id: Option<String> = None;
     let mut artist_keys: Vec<String> = Vec::new();
     let mut year: Option<u32> = None;
 
@@ -1704,19 +1709,32 @@ fn extract_renderer_byline_meta(item: &Value) -> (Option<String>, Vec<String>, O
                 continue;
             }
             if let Some(nav) = run.get("navigationEndpoint") {
-                if extract_page_type(nav) == Some("MUSIC_PAGE_TYPE_ARTIST") {
-                    if primary_artist_browse_id.is_none() {
-                        primary_artist_browse_id = nav
-                            .get("browseEndpoint")
-                            .and_then(|b| b.get("browseId"))
-                            .and_then(|id| id.as_str())
-                            .map(normalize_browse_id)
-                            .filter(|id| !id.is_empty());
+                match extract_page_type(nav) {
+                    Some("MUSIC_PAGE_TYPE_ARTIST") => {
+                        if primary_artist_browse_id.is_none() {
+                            primary_artist_browse_id = nav
+                                .get("browseEndpoint")
+                                .and_then(|b| b.get("browseId"))
+                                .and_then(|id| id.as_str())
+                                .map(normalize_browse_id)
+                                .filter(|id| !id.is_empty());
+                        }
+                        let key = normalize_artist_key(trimmed);
+                        if !key.is_empty() && !artist_keys.contains(&key) {
+                            artist_keys.push(key);
+                        }
                     }
-                    let key = normalize_artist_key(trimmed);
-                    if !key.is_empty() && !artist_keys.contains(&key) {
-                        artist_keys.push(key);
+                    Some("MUSIC_PAGE_TYPE_ALBUM") => {
+                        if album_browse_id.is_none() {
+                            album_browse_id = nav
+                                .get("browseEndpoint")
+                                .and_then(|b| b.get("browseId"))
+                                .and_then(|id| id.as_str())
+                                .map(normalize_browse_id)
+                                .filter(|id| !id.is_empty());
+                        }
                     }
+                    _ => {}
                 }
             }
             if let Ok(parsed_year) = trimmed.parse::<u32>() {
@@ -1735,7 +1753,7 @@ fn extract_renderer_byline_meta(item: &Value) -> (Option<String>, Vec<String>, O
         }
     }
 
-    (primary_artist_browse_id, artist_keys, year)
+    (primary_artist_browse_id, album_browse_id, artist_keys, year)
 }
 
 fn parse_play_count_score(text: &str) -> u64 {
@@ -1849,6 +1867,7 @@ fn parse_radio_panel_details(entries: &[Value], seed_video_id: &str) -> RadioPan
     seed_ids.insert(seed_video_id.to_string());
     let mut seed_titles: HashSet<String> = HashSet::new();
     let mut seed_artist_browse_id: Option<String> = None;
+    let mut seed_album_browse_id: Option<String> = None;
     let mut seed_artist_keys: Vec<String> = Vec::new();
     let mut seed_year: Option<u32> = None;
 
@@ -1898,15 +1917,22 @@ fn parse_radio_panel_details(entries: &[Value], seed_video_id: &str) -> RadioPan
             }
 
             if overlaps_seen {
-                if is_seed_group && seed_artist_keys.is_empty() {
+                if is_seed_group
+                    && (seed_artist_browse_id.is_none()
+                        || seed_album_browse_id.is_none()
+                        || seed_artist_keys.is_empty())
+                {
                     let seed_renderer = group
                         .iter()
                         .copied()
                         .find(|r| extract_music_video_type(r) == Some("MUSIC_VIDEO_TYPE_ATV"))
                         .unwrap_or(group[0]);
-                    let (bid, keys, yr) = extract_renderer_byline_meta(seed_renderer);
+                    let (bid, alb_id, keys, yr) = extract_renderer_byline_meta(seed_renderer);
                     if seed_artist_browse_id.is_none() {
                         seed_artist_browse_id = bid;
+                    }
+                    if seed_album_browse_id.is_none() {
+                        seed_album_browse_id = alb_id;
                     }
                     if seed_artist_keys.is_empty() {
                         seed_artist_keys = keys;
@@ -1951,10 +1977,16 @@ fn parse_radio_panel_details(entries: &[Value], seed_video_id: &str) -> RadioPan
             if is_seed || !seen_ids.insert(vid.to_string()) {
                 if is_seed {
                     seed_ids.insert(vid.to_string());
-                    if seed_artist_keys.is_empty() {
-                        let (bid, keys, yr) = extract_renderer_byline_meta(renderer);
+                    if seed_artist_browse_id.is_none()
+                        || seed_album_browse_id.is_none()
+                        || seed_artist_keys.is_empty()
+                    {
+                        let (bid, alb_id, keys, yr) = extract_renderer_byline_meta(renderer);
                         if seed_artist_browse_id.is_none() {
                             seed_artist_browse_id = bid;
+                        }
+                        if seed_album_browse_id.is_none() {
+                            seed_album_browse_id = alb_id;
                         }
                         if seed_artist_keys.is_empty() {
                             seed_artist_keys = keys;
@@ -1988,9 +2020,11 @@ fn parse_radio_panel_details(entries: &[Value], seed_video_id: &str) -> RadioPan
             continue;
         }
 
-        let (_, artist_keys, year) = extract_renderer_byline_meta(chosen);
+        let (_, _, artist_keys, year) = extract_renderer_byline_meta(chosen);
+        let mv_type = extract_music_video_type(chosen);
+        let is_atv = mv_type == Some("MUSIC_VIDEO_TYPE_ATV");
         let is_verified = matches!(
-            extract_music_video_type(chosen),
+            mv_type,
             Some("MUSIC_VIDEO_TYPE_ATV") | Some("MUSIC_VIDEO_TYPE_OMV")
         );
 
@@ -1999,6 +2033,7 @@ fn parse_radio_panel_details(entries: &[Value], seed_video_id: &str) -> RadioPan
             artist_keys,
             year,
             is_verified,
+            is_atv,
         };
 
         if candidate.is_verified {
@@ -2013,6 +2048,7 @@ fn parse_radio_panel_details(entries: &[Value], seed_video_id: &str) -> RadioPan
 
     RadioPanelParsed {
         seed_artist_browse_id,
+        seed_album_browse_id,
         seed_artist_keys,
         seed_year,
         seed_ids,
@@ -2044,6 +2080,7 @@ fn claim_radio_track(
 fn build_curated_radio_mix(
     parsed: RadioPanelParsed,
     artist_top_songs: Vec<YtmTrack>,
+    same_album_tracks: Vec<YtmTrack>,
 ) -> Vec<YtmTrack> {
     let mut meta_by_vid: HashMap<String, (u64, Option<String>)> = HashMap::new();
     for cand in &parsed.verified {
@@ -2053,6 +2090,18 @@ fn build_curated_radio_mix(
         );
     }
 
+    let enrich = |mut track: YtmTrack| -> YtmTrack {
+        if let Some((dur, thumb)) = meta_by_vid.get(&track.video_id) {
+            if track.duration_sec == 0 && *dur > 0 {
+                track.duration_sec = *dur;
+            }
+            if track.thumbnail_url.is_none() && thumb.is_some() {
+                track.thumbnail_url = thumb.clone();
+            }
+        }
+        track
+    };
+
     let mut used_ids = parsed.seed_ids;
     let mut used_titles = parsed.seed_titles;
 
@@ -2060,28 +2109,39 @@ fn build_curated_radio_mix(
     let seed_artist_keys = parsed.seed_artist_keys;
     let seed_year = parsed.seed_year;
 
-    let mut same_artist_pool: VecDeque<YtmTrack> = VecDeque::new();
-    for mut top in artist_top_songs {
-        if let Some((dur, thumb)) = meta_by_vid.get(&top.video_id) {
-            if top.duration_sec == 0 && *dur > 0 {
-                top.duration_sec = *dur;
-            }
-            if top.thumbnail_url.is_none() && thumb.is_some() {
-                top.thumbnail_url = thumb.clone();
-            }
+    let mut artist_hits_pool: VecDeque<YtmTrack> = VecDeque::new();
+    for top in artist_top_songs {
+        let track = enrich(top);
+        if claim_radio_track(&track, &mut used_ids, &mut used_titles) {
+            artist_hits_pool.push_back(track);
         }
-        if claim_radio_track(&top, &mut used_ids, &mut used_titles) {
-            same_artist_pool.push_back(top);
+    }
+
+    let mut same_album_pool: VecDeque<YtmTrack> = VecDeque::new();
+    for alb in same_album_tracks {
+        let track = enrich(alb);
+        if claim_radio_track(&track, &mut used_ids, &mut used_titles) {
+            same_album_pool.push_back(track);
         }
     }
 
     let mut primary_panel: Vec<YtmTrack> = Vec::new();
     let mut secondary_panel: Vec<YtmTrack> = Vec::new();
-    let mut close_era_items: Vec<(u32, YtmTrack)> = Vec::new();
-    let mut wider_mix_pool: VecDeque<YtmTrack> = VecDeque::new();
+    let mut close_related_items: Vec<(u32, YtmTrack)> = Vec::new();
+    let mut wider_related_items: Vec<YtmTrack> = Vec::new();
+    let mut extra_verified: Vec<YtmTrack> = Vec::new();
+    let mut mainstream_count = 0usize;
+    let mainstream_cap = if seed_artist_keys.is_empty()
+        && artist_hits_pool.is_empty()
+        && same_album_pool.is_empty()
+    {
+        25
+    } else {
+        8
+    };
 
     for cand in parsed.verified {
-        if !cand.is_verified || !claim_radio_track(&cand.track, &mut used_ids, &mut used_titles) {
+        if !cand.is_verified {
             continue;
         }
         let matches_primary = primary_artist
@@ -2093,75 +2153,101 @@ fn build_curated_radio_mix(
             .any(|k| seed_artist_keys.iter().any(|sk| sk == k));
 
         if matches_primary {
-            primary_panel.push(cand.track);
+            if claim_radio_track(&cand.track, &mut used_ids, &mut used_titles) {
+                primary_panel.push(cand.track);
+            }
         } else if matches_any_seed {
-            secondary_panel.push(cand.track);
-        } else if let (Some(sy), Some(cy)) = (seed_year, cand.year) {
-            let diff = sy.abs_diff(cy);
-            if diff <= 2 {
-                close_era_items.push((diff, cand.track));
-            } else {
-                wider_mix_pool.push_back(cand.track);
+            if claim_radio_track(&cand.track, &mut used_ids, &mut used_titles) {
+                secondary_panel.push(cand.track);
+            }
+        } else if cand.is_atv && mainstream_count < mainstream_cap {
+            if claim_radio_track(&cand.track, &mut used_ids, &mut used_titles) {
+                mainstream_count += 1;
+                if let (Some(sy), Some(cy)) = (seed_year, cand.year) {
+                    let diff = sy.abs_diff(cy);
+                    if diff <= 2 {
+                        close_related_items.push((diff, cand.track));
+                    } else {
+                        wider_related_items.push(cand.track);
+                    }
+                } else {
+                    wider_related_items.push(cand.track);
+                }
             }
         } else {
-            wider_mix_pool.push_back(cand.track);
+            extra_verified.push(cand.track);
         }
     }
 
     for t in primary_panel.into_iter().chain(secondary_panel) {
-        same_artist_pool.push_back(t);
+        artist_hits_pool.push_back(t);
     }
-    close_era_items.sort_by_key(|(diff, _)| *diff);
-    let mut close_era_pool: VecDeque<YtmTrack> =
-        close_era_items.into_iter().map(|(_, t)| t).collect();
+
+    close_related_items.sort_by_key(|(diff, _)| *diff);
+    let mut mainstream_related_pool: VecDeque<YtmTrack> = close_related_items
+        .into_iter()
+        .map(|(_, t)| t)
+        .chain(wider_related_items)
+        .collect();
 
     let mut result: Vec<YtmTrack> = Vec::with_capacity(25);
-
-    for _ in 0..3 {
-        if let Some(t) = same_artist_pool.pop_front() {
-            result.push(t);
-        } else {
-            break;
-        }
-    }
 
     for _ in 0..2 {
         for _ in 0..2 {
             if result.len() >= 25 {
                 break;
             }
-            if let Some(t) = close_era_pool
+            if let Some(t) = artist_hits_pool
                 .pop_front()
-                .or_else(|| wider_mix_pool.pop_front())
+                .or_else(|| same_album_pool.pop_front())
             {
                 result.push(t);
             }
         }
         if result.len() < 25 {
-            if let Some(t) = same_artist_pool.pop_front() {
+            if let Some(t) = same_album_pool
+                .pop_front()
+                .or_else(|| artist_hits_pool.pop_front())
+            {
                 result.push(t);
             }
         }
     }
 
     while result.len() < 25
-        && (!same_artist_pool.is_empty()
-            || !close_era_pool.is_empty()
-            || !wider_mix_pool.is_empty())
+        && (!artist_hits_pool.is_empty()
+            || !same_album_pool.is_empty()
+            || !mainstream_related_pool.is_empty())
     {
         for _ in 0..2 {
             if result.len() >= 25 {
                 break;
             }
-            if let Some(t) = close_era_pool
+            if let Some(t) = artist_hits_pool
                 .pop_front()
-                .or_else(|| wider_mix_pool.pop_front())
+                .or_else(|| same_album_pool.pop_front())
             {
                 result.push(t);
             }
         }
         if result.len() < 25 {
-            if let Some(t) = same_artist_pool.pop_front() {
+            if let Some(t) = same_album_pool.pop_front() {
+                result.push(t);
+            }
+        }
+        if result.len() < 25 {
+            if let Some(t) = mainstream_related_pool.pop_front() {
+                result.push(t);
+            }
+        }
+    }
+
+    if result.len() < 8 {
+        for t in extra_verified {
+            if result.len() >= 25 {
+                break;
+            }
+            if claim_radio_track(&t, &mut used_ids, &mut used_titles) {
                 result.push(t);
             }
         }
@@ -2184,25 +2270,14 @@ fn build_curated_radio_mix(
 
 #[allow(dead_code)]
 fn parse_radio_panel_entries(entries: &[Value], seed_video_id: &str) -> Vec<YtmTrack> {
-    build_curated_radio_mix(parse_radio_panel_details(entries, seed_video_id), Vec::new())
+    build_curated_radio_mix(
+        parse_radio_panel_details(entries, seed_video_id),
+        Vec::new(),
+        Vec::new(),
+    )
 }
 
-async fn fetch_artist_top_songs(app: &AppHandle, artist_browse_id: &str) -> Vec<YtmTrack> {
-    let Ok(browse_val) =
-        innertube_post(app, "browse", json!({ "browseId": artist_browse_id })).await
-    else {
-        return Vec::new();
-    };
-
-    let mut shelves = Vec::new();
-    collect_keyed_objects(&browse_val, "musicShelfRenderer", &mut shelves);
-    let Some(shelf) = shelves.first() else {
-        return Vec::new();
-    };
-    let Some(contents) = shelf.get("contents").and_then(|c| c.as_array()) else {
-        return Vec::new();
-    };
-
+fn parse_scored_track_list(contents: &[Value], limit: usize) -> Vec<(u64, YtmTrack)> {
     let mut scored: Vec<(u64, YtmTrack)> = Vec::new();
     for item in contents {
         let Some(renderer) = item.get("musicResponsiveListItemRenderer") else {
@@ -2240,10 +2315,126 @@ async fn fetch_artist_top_songs(app: &AppHandle, artist_browse_id: &str) -> Vec<
         }
 
         scored.push((score, track));
+        if scored.len() >= limit {
+            break;
+        }
+    }
+    scored
+}
+
+async fn fetch_artist_top_songs(app: &AppHandle, artist_browse_id: &str) -> Vec<YtmTrack> {
+    let Ok(browse_val) =
+        innertube_post(app, "browse", json!({ "browseId": artist_browse_id })).await
+    else {
+        return Vec::new();
+    };
+
+    let mut shelves = Vec::new();
+    collect_keyed_objects(&browse_val, "musicShelfRenderer", &mut shelves);
+    let Some(shelf) = shelves.first() else {
+        return Vec::new();
+    };
+    let Some(contents) = shelf.get("contents").and_then(|c| c.as_array()) else {
+        return Vec::new();
+    };
+
+    let mut scored = parse_scored_track_list(contents, 20);
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let mut tracks: Vec<YtmTrack> = Vec::new();
+    let mut seen_vids: HashSet<String> = HashSet::new();
+    for (_, track) in scored {
+        if seen_vids.insert(track.video_id.clone()) {
+            tracks.push(track);
+        }
     }
 
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
-    scored.into_iter().map(|(_, track)| track).collect()
+    if let Some(top_bid) = shelf
+        .get("bottomEndpoint")
+        .and_then(|e| e.get("browseEndpoint"))
+        .and_then(|b| b.get("browseId"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(more_val) = innertube_post(
+            app,
+            "browse",
+            json!({ "browseId": normalize_browse_id(top_bid) }),
+        )
+        .await
+        {
+            let mut more_items = Vec::new();
+            collect_keyed_objects(&more_val, "musicResponsiveListItemRenderer", &mut more_items);
+            for renderer in more_items {
+                let Some(mut track) = parse_list_item_track(renderer, "Mix automático") else {
+                    continue;
+                };
+                let lower_album = track.album.to_ascii_lowercase();
+                if ["reproducciones", "plays", "vistas", "views"]
+                    .iter()
+                    .any(|w| lower_album.contains(w))
+                {
+                    track.album.clear();
+                }
+                if seen_vids.insert(track.video_id.clone()) {
+                    tracks.push(track);
+                    if tracks.len() >= 30 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    tracks
+}
+
+async fn fetch_album_tracks(app: &AppHandle, album_browse_id: &str) -> Vec<YtmTrack> {
+    let Ok(browse_val) = innertube_post(
+        app,
+        "browse",
+        json!({ "browseId": normalize_browse_id(album_browse_id) }),
+    )
+    .await
+    else {
+        return Vec::new();
+    };
+
+    let mut headers = Vec::new();
+    collect_keyed_objects(&browse_val, "musicResponsiveHeaderRenderer", &mut headers);
+    if headers.is_empty() {
+        collect_keyed_objects(&browse_val, "musicDetailHeaderRenderer", &mut headers);
+    }
+    let fallback_thumb = headers
+        .first()
+        .and_then(|h| h.get("thumbnail"))
+        .and_then(extract_best_thumbnail);
+
+    let mut list_items = Vec::new();
+    collect_keyed_objects(
+        &browse_val,
+        "musicResponsiveListItemRenderer",
+        &mut list_items,
+    );
+
+    let mut tracks = Vec::new();
+    let mut seen_vids = HashSet::new();
+    for renderer in list_items {
+        let Some(mut track) = parse_list_item_track(renderer, "Mix automático") else {
+            continue;
+        };
+        if track.thumbnail_url.is_none() {
+            track.thumbnail_url = fallback_thumb.clone();
+        }
+        if seen_vids.insert(track.video_id.clone()) {
+            tracks.push(track);
+            if tracks.len() >= 20 {
+                break;
+            }
+        }
+    }
+
+    tracks
 }
 
 #[tauri::command]
@@ -2289,13 +2480,31 @@ pub async fn get_ytm_radio_mix(
     };
 
     let parsed = parse_radio_panel_details(&entries, &video_id);
-    let artist_top_songs = if let Some(artist_id) = parsed.seed_artist_browse_id.as_deref() {
-        fetch_artist_top_songs(&app, artist_id).await
-    } else {
-        Vec::new()
-    };
+    let artist_id = parsed.seed_artist_browse_id.clone();
+    let album_id = parsed.seed_album_browse_id.clone();
 
-    Ok(build_curated_radio_mix(parsed, artist_top_songs))
+    let (artist_top_songs, same_album_tracks) = tokio::join!(
+        async {
+            if let Some(id) = artist_id.as_deref() {
+                fetch_artist_top_songs(&app, id).await
+            } else {
+                Vec::new()
+            }
+        },
+        async {
+            if let Some(id) = album_id.as_deref() {
+                fetch_album_tracks(&app, id).await
+            } else {
+                Vec::new()
+            }
+        }
+    );
+
+    Ok(build_curated_radio_mix(
+        parsed,
+        artist_top_songs,
+        same_album_tracks,
+    ))
 }
 
 fn clean_track_title(title: &str) -> String {
@@ -3067,6 +3276,16 @@ mod tests {
                     "MUSIC_VIDEO_TYPE_ATV"
                 )
             }),
+            json!({
+                "playlistPanelVideoRenderer": make_panel_renderer_with_year(
+                    "obscureOMV",
+                    "Siesta Freestyle",
+                    "Lewis OfMan",
+                    "UC_LO",
+                    2022,
+                    "MUSIC_VIDEO_TYPE_OMV"
+                )
+            }),
         ];
 
         let top_songs = vec![
@@ -3076,17 +3295,23 @@ mod tests {
             make_top_song("top3", "DtMF", "Bad Bunny"),
         ];
 
-        let parsed = parse_radio_panel_details(&entries, "seedBB");
-        let mix = build_curated_radio_mix(parsed, top_songs);
+        let same_album = vec![
+            make_top_song("alb1", "Efecto", "Bad Bunny"),
+            make_top_song("alb2", "Tití Me Preguntó", "Bad Bunny"),
+        ];
 
-        assert_eq!(mix.len(), 9);
+        let parsed = parse_radio_panel_details(&entries, "seedBB");
+        let mix = build_curated_radio_mix(parsed, top_songs, same_album);
+
+        // First 5 tracks should all come from the same artist's top hits + same album
         assert_eq!(mix[0].video_id, "top1");
         assert_eq!(mix[1].video_id, "top2");
-        assert_eq!(mix[2].video_id, "top3");
-        // Tracks 4-5 should be close-year era (2022/2021/2023) before wider-year tracks (2012/2016/2019)
-        assert!(["close2022", "close2021", "close2023"].contains(&mix[3].video_id.as_str()));
-        assert!(["close2022", "close2021", "close2023"].contains(&mix[4].video_id.as_str()));
+        assert_eq!(mix[2].video_id, "alb1");
+        assert_eq!(mix[3].video_id, "top3");
+        assert_eq!(mix[4].video_id, "alb2");
         assert!(!mix.iter().any(|t| t.video_id == "seedBB"));
+        // Obscure non-ATV track should not be included when curated pool already >= 8
+        assert!(!mix.iter().any(|t| t.video_id == "obscureOMV"));
 
         let mut seen_titles = HashSet::new();
         for t in &mix {

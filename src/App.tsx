@@ -128,6 +128,7 @@ interface StartPlaybackOptions {
   contextQueue?: Track[];
   queueIndex?: number;
   mode?: QueueMode;
+  openExpanded?: boolean;
 }
 
 function normalizeTitleKey(title: string): string {
@@ -279,6 +280,8 @@ export function App() {
   const radioPoolRef = useRef<Track[]>([]);
   const radioLoadingRef = useRef<boolean>(false);
   const contextVersionRef = useRef<number>(0);
+  const lyricsFullscreenOpenRef = useRef<boolean>(lyricsFullscreenOpen);
+  lyricsFullscreenOpenRef.current = lyricsFullscreenOpen;
   const lastRecordedPlayRef = useRef<{ vid: string; at: number } | null>(null);
   const unshuffledQueueRef = useRef<Track[] | null>(null);
   const shuffleRef = useRef<boolean>(shuffle);
@@ -753,6 +756,9 @@ export function App() {
       setAudioDurationSec(track.durationSec);
       if (!forceYtDlp && track.videoId) {
         recordTrackPlay(track);
+      }
+      if (options?.openExpanded && !lyricsFullscreenOpenRef.current) {
+        setExpandedPlayerOpen(true);
       }
 
       if (!track.videoId) {
@@ -1419,6 +1425,7 @@ export function App() {
           void startTrackPlayback(localTracks[0], {
             contextQueue: localTracks,
             queueIndex: 0,
+            openExpanded: true,
           });
         }
       }
@@ -1428,7 +1435,11 @@ export function App() {
     const cached = ytmTracksByBrowseId[item.browseId];
     if (cached) {
       if (autoPlay && cached[0]) {
-        void startTrackPlayback(cached[0], { contextQueue: cached, queueIndex: 0 });
+        void startTrackPlayback(cached[0], {
+          contextQueue: cached,
+          queueIndex: 0,
+          openExpanded: true,
+        });
       } else {
         cached.slice(0, 4).forEach((t) => void prefetchTrackStream(t, false));
       }
@@ -1444,7 +1455,11 @@ export function App() {
         [item.browseId!]: tracks,
       }));
       if (autoPlay && tracks[0]) {
-        void startTrackPlayback(tracks[0], { contextQueue: tracks, queueIndex: 0 });
+        void startTrackPlayback(tracks[0], {
+          contextQueue: tracks,
+          queueIndex: 0,
+          openExpanded: true,
+        });
       } else {
         tracks.slice(0, 4).forEach((t) => void prefetchTrackStream(t, false));
       }
@@ -1462,7 +1477,10 @@ export function App() {
       const firstReal = homeTracks.find((t) => Boolean(t.videoId));
       if (firstReal) {
         const realPool = homeTracks.filter((t) => Boolean(t.videoId));
-        void startTrackPlayback(firstReal, { contextQueue: realPool });
+        void startTrackPlayback(firstReal, {
+          contextQueue: realPool,
+          openExpanded: true,
+        });
         return;
       }
       const firstMixWithId = mixes.find((m) => Boolean(m.browseId));
@@ -1471,7 +1489,10 @@ export function App() {
         return;
       }
       if (homeTracks[0]) {
-        void startTrackPlayback(homeTracks[0], { contextQueue: homeTracks });
+        void startTrackPlayback(homeTracks[0], {
+          contextQueue: homeTracks,
+          openExpanded: true,
+        });
       }
       return;
     }
@@ -1497,7 +1518,13 @@ export function App() {
       homeTracks.find((t) => t.playlistName.toLowerCase() === mix.title.toLowerCase()) ??
       homeTracks[1] ??
       homeTracks[0];
-    if (found) void startTrackPlayback(found, { contextQueue: [found], mode: "radio" });
+    if (found) {
+      void startTrackPlayback(found, {
+        contextQueue: [found],
+        mode: "radio",
+        openExpanded: true,
+      });
+    }
   };
 
   const handleCreatePlaylist = () => {
@@ -2092,6 +2119,7 @@ export function App() {
                     contextQueue: contextTracks ?? [track],
                     queueIndex: idx,
                     mode: contextTracks && contextTracks.length > 1 ? "collection" : "radio",
+                    openExpanded: true,
                   })
                 }
                 onOpenBrowseItem={(item) => void openPlaylistOrBrowseItem(item, false)}
@@ -2129,6 +2157,7 @@ export function App() {
                       selectedPlaylist || (contextTracks && contextTracks.length > 1)
                         ? "collection"
                         : "radio",
+                    openExpanded: true,
                   })
                 }
                 onPlayMix={handlePlayMix}
@@ -2139,6 +2168,7 @@ export function App() {
                       contextQueue: tracks,
                       queueIndex: 0,
                       mode: "collection",
+                      openExpanded: true,
                     });
                   }
                 }}
@@ -2257,7 +2287,10 @@ export function App() {
             if (contextMenu.inQueue) {
               const idx = queue.findIndex((t) => t.id === track.id);
               if (idx >= 0) {
-                void startTrackPlayback(queue[idx], { queueIndex: idx });
+                void startTrackPlayback(queue[idx], {
+                  queueIndex: idx,
+                  openExpanded: true,
+                });
                 return;
               }
             }
@@ -2265,12 +2298,14 @@ export function App() {
               void startTrackPlayback(track, {
                 contextQueue: playlistTracks,
                 mode: "collection",
+                openExpanded: true,
               });
               return;
             }
             void startTrackPlayback(track, {
               contextQueue: [track],
               mode: "radio",
+              openExpanded: true,
             });
           }}
           onPlayNext={handlePlayNext}

@@ -109,36 +109,6 @@ export function PlayerDock({
           <MarqueeText text={currentTrack.title} className="dock-title" />
           <MarqueeText text={currentTrack.artist} className="dock-artist" />
         </div>
-
-        <div className="dock-left-actions">
-          <button
-            type="button"
-            className={`dock-like-btn ${isLiked ? "dock-like-btn--active" : ""}`}
-            aria-label={isLiked ? "Quitar de Me gusta" : "Guardar en Me gusta"}
-            title={isLiked ? "Quitar de Me gusta" : "Guardar en Me gusta"}
-            onClick={onToggleLike}
-          >
-            <span
-              className={`material-symbol ${isLiked ? "material-symbol--filled" : ""}`}
-              style={{ fontSize: 18 }}
-            >
-              favorite
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className={`dock-expand-btn ${expandedPlayerOpen ? "dock-expand-btn--active" : ""}`}
-            title={expandedPlayerOpen ? "Contraer reproductor" : "Reproductor en grande"}
-            aria-label={expandedPlayerOpen ? "Contraer reproductor" : "Reproductor en grande"}
-            aria-pressed={expandedPlayerOpen}
-            onClick={onToggleExpandedPlayer}
-          >
-            <span className="material-symbol" style={{ fontSize: 16 }}>
-              {expandedPlayerOpen ? "close_fullscreen" : "open_in_full"}
-            </span>
-          </button>
-        </div>
       </div>
 
       <div className="dock-center">
@@ -259,6 +229,44 @@ export function PlayerDock({
             <span className="bar-thumb" style={{ left: `${displayedVolume}%` }} />
           </div>
         </div>
+
+        <button
+          type="button"
+          className={`dock-like-btn ${isLiked ? "dock-like-btn--active" : ""}`}
+          aria-label={isLiked ? "Quitar de Me gusta" : "Guardar en Me gusta"}
+          title={isLiked ? "Quitar de Me gusta" : "Guardar en Me gusta"}
+          onClick={onToggleLike}
+        >
+          <span
+            className={`material-symbol ${isLiked ? "material-symbol--filled" : ""}`}
+            style={{ fontSize: 18 }}
+          >
+            favorite
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className={`dock-expand-btn ${expandedPlayerOpen ? "dock-expand-btn--active" : ""}`}
+          title={expandedPlayerOpen ? "Contraer reproductor" : "Reproductor en grande"}
+          aria-label={expandedPlayerOpen ? "Contraer reproductor" : "Reproductor en grande"}
+          aria-pressed={expandedPlayerOpen}
+          onClick={onToggleExpandedPlayer}
+        >
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 12 12"
+            fill="currentColor"
+            aria-hidden="true"
+          >
+            {expandedPlayerOpen ? (
+              <polygon points="6,2.5 11,9.5 1,9.5" />
+            ) : (
+              <polygon points="1,2.5 11,2.5 6,9.5" />
+            )}
+          </svg>
+        </button>
 
         <button
           type="button"
