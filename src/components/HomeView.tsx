@@ -30,6 +30,7 @@ interface HomeViewProps {
   onOpenBrowseItem: (item: PlaylistItem) => void;
   onPlayShelfTracks: (tracks: Track[]) => void;
   onSelectQuickItem: (item: PlaylistItem) => void;
+  onOpenArtist?: (browseId: string | undefined, name: string) => void;
   onOpenTrackMenu: (
     event: React.MouseEvent,
     track: Track,
@@ -536,6 +537,7 @@ export function HomeView({
   onOpenBrowseItem,
   onPlayShelfTracks,
   onSelectQuickItem,
+  onOpenArtist,
   onOpenTrackMenu,
   onPrefetchTrack,
   onCancelPrefetch,
@@ -549,6 +551,19 @@ export function HomeView({
       selectedPlaylist.pinnedLikes && !selectedPlaylist.browseId
         ? likedCount
         : playlistTracks.length;
+    const rawArtistName =
+      selectedPlaylist.artistName ||
+      (selectedPlaylist.category === "album" ? playlistTracks[0]?.artist : undefined);
+    const albumArtistName =
+      rawArtistName && rawArtistName !== "YouTube Music" ? rawArtistName : undefined;
+    const albumArtistId =
+      selectedPlaylist.artistBrowseId ||
+      (selectedPlaylist.category === "album" ? playlistTracks[0]?.artistBrowseId : undefined);
+    const showDetailedSubtitle =
+      selectedPlaylist.category === "album" &&
+      selectedPlaylist.subtitle &&
+      selectedPlaylist.subtitle !== "YouTube Music";
+
     return (
       <main className="glass-pane center-pane scroller">
         <section className="playlist-view-header" aria-label={selectedPlaylist.title}>
@@ -594,13 +609,35 @@ export function HomeView({
                     : "PLAYLIST"}
             </div>
             <h1 className="playlist-view-title">{selectedPlaylist.title}</h1>
+            {albumArtistName && onOpenArtist && (
+              <button
+                type="button"
+                className="playlist-artist-link"
+                onClick={() => onOpenArtist(albumArtistId, albumArtistName)}
+              >
+                <span className="material-symbol" style={{ fontSize: 15 }}>
+                  person
+                </span>
+                <span>{albumArtistName}</span>
+                <span className="material-symbol" style={{ fontSize: 15 }}>
+                  chevron_right
+                </span>
+              </button>
+            )}
             <p className="hero-subtitle">
               {playlistLoading
                 ? "Cargando canciones desde YouTube Music…"
-                : selectedPlaylist.browseId && playlistTracks.length === 0
+                : showDetailedSubtitle
                   ? selectedPlaylist.subtitle
-                  : formatPlaylistSubtitle(selectedPlaylist, count)}
+                  : selectedPlaylist.browseId && playlistTracks.length === 0
+                    ? selectedPlaylist.subtitle
+                    : formatPlaylistSubtitle(selectedPlaylist, count)}
             </p>
+            {selectedPlaylist.description && (
+              <p className="playlist-view-description">
+                {selectedPlaylist.description}
+              </p>
+            )}
             <div className="playlist-view-actions">
               <button
                 type="button"

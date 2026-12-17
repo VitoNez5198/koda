@@ -31,6 +31,45 @@ interface ArtistViewProps {
   onCancelPrefetch?: () => void;
 }
 
+function mergeArtistSongs(
+  initial: YtmArtistTrackDto[],
+  fetched: YtmArtistTrackDto[],
+): YtmArtistTrackDto[] {
+  const initialByVid = new Map<string, YtmArtistTrackDto>();
+  for (const item of initial) {
+    initialByVid.set(item.track.videoId || item.track.id, item);
+  }
+
+  const seen = new Set<string>();
+  const merged: YtmArtistTrackDto[] = [];
+
+  for (const item of initial) {
+    const key = item.track.videoId || item.track.id;
+    if (key && !seen.has(key)) {
+      seen.add(key);
+      merged.push(item);
+    }
+  }
+
+  for (const item of fetched) {
+    const key = item.track.videoId || item.track.id;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const seed = initialByVid.get(key);
+    if (seed && !item.playCountText && seed.playCountText) {
+      merged.push({
+        ...item,
+        playCountText: seed.playCountText,
+        playCountScore: seed.playCountScore,
+      });
+    } else {
+      merged.push(item);
+    }
+  }
+
+  return merged;
+}
+
 function sortArtistSongs(
   items: YtmArtistTrackDto[],
   sortBy: SongSort,
@@ -99,32 +138,37 @@ function ArtistShelfRow({
   const isReleaseShelf = shelf.kind === "albums" || shelf.kind === "singles";
   const isArtistCarousel = shelf.kind === "artists";
 
-  const updateScrollButtons = () => {
+  useEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
-    setCanLeft(el.scrollLeft > 4);
-    setCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
-  };
 
-  useEffect(() => {
-    updateScrollButtons();
-    const handleResize = () => updateScrollButtons();
-    window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
+    const updateBounds = () => {
+      setCanLeft(el.scrollLeft > 4);
+      setCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+    };
+
+    updateBounds();
+    el.addEventListener("scroll", updateBounds, { passive: true });
+    const ro = new ResizeObserver(updateBounds);
+    ro.observe(el);
+    return () => {
+      el.removeEventListener("scroll", updateBounds);
+      ro.disconnect();
+    };
   }, [items.length, sortValue]);
 
   const scrollByPage = (direction: -1 | 1) => {
     const el = scrollerRef.current;
     if (!el) return;
     el.scrollBy({
-      left: direction * Math.max(320, el.clientWidth * 0.8),
+      left: direction * Math.max(320, Math.floor(el.clientWidth * 0.78)),
       behavior: "smooth",
     });
   };
 
   return (
     <section className="artist-shelf" aria-label={shelf.title}>
-      <div className="section-head">
+      <div className="section-header">
         <div className="artist-shelf__title-wrap">
           <h2 className="section-title">{shelf.title}</h2>
           {isReleaseShelf && (
@@ -151,7 +195,7 @@ function ArtistShelfRow({
           )}
         </div>
 
-        <div className="shelf-nav-controls">
+        <div className="shelf-actions">
           {(shelf.moreBrowseId || items.length > 4) && (
             <button
               type="button"
@@ -163,7 +207,7 @@ function ArtistShelfRow({
           )}
           <button
             type="button"
-            className="shelf-arrow-btn"
+            className="shelf-nav-btn"
             aria-label={`Desplazar ${shelf.title} a la izquierda`}
             disabled={!canLeft}
             onClick={() => scrollByPage(-1)}
@@ -174,7 +218,7 @@ function ArtistShelfRow({
           </button>
           <button
             type="button"
-            className="shelf-arrow-btn"
+            className="shelf-nav-btn"
             aria-label={`Desplazar ${shelf.title} a la derecha`}
             disabled={!canRight}
             onClick={() => scrollByPage(1)}
@@ -186,11 +230,7 @@ function ArtistShelfRow({
         </div>
       </div>
 
-      <div
-        ref={scrollerRef}
-        className="shelf-carousel scroller"
-        onScroll={updateScrollButtons}
-      >
+      <div ref={scrollerRef} className="shelf-cards-carousel">
         {items.map((card, idx) => {
           const browseItem = artistCardToPlaylistItem(card);
           const isRound = isArtistCarousel || card.category === "artist";
@@ -258,8 +298,7 @@ export function ArtistView({
   const [bioExpanded, setBioExpanded] = useState(false);
   const [songSort, setSongSort] = useState<SongSort>("popularity");
   const [allSongs, setAllSongs] = useState<YtmArtistTrackDto[] | null>(null);
-  const [songsLoading, setSongsLoading] = useState(false);
-  const [songsVisibleCount, setSongsVisibleCount] = useState(5);
+  const [songsExpanded, setSongsExpanded] = useState(false);
   const [shelfSorts, setShelfSorts] = useState<Record<string, ReleaseSort>>({});
   const [expandedShelf, setExpandedShelf] = useState<{
     shelf: YtmArtistShelfDto;
@@ -269,7 +308,7 @@ export function ArtistView({
   const [expandedVisibleCount, setExpandedVisibleCount] = useState(24);
   const [failedThumbs, setFailedThumbs] = useState<Record<string, boolean>>({});
 
-  const songsSentinelRef = useRef<HTMLDivElement | null>(null);
+  const songsFetchPromiseRef = useRef<Promise<YtmArtistTrackDto[]> | null>(null);
   const gridSentinelRef = useRef<HTMLDivElement | null>(null);
 
   const artistId = artistPage?.browseId ?? fallbackName;
@@ -278,12 +317,41 @@ export function ArtistView({
     setBioExpanded(false);
     setSongSort("popularity");
     setAllSongs(null);
-    setSongsLoading(false);
-    setSongsVisibleCount(5);
+    setSongsExpanded(false);
     setShelfSorts({});
     setExpandedShelf(null);
     setExpandedVisibleCount(24);
+    songsFetchPromiseRef.current = null;
   }, [artistId]);
+
+  useEffect(() => {
+    if (!artistPage?.songsBrowseId) {
+      songsFetchPromiseRef.current = null;
+      return;
+    }
+
+    let cancelled = false;
+    const initial = artistPage.topSongs;
+    const fetchPromise = getYtmArtistSongs(
+      artistPage.songsBrowseId,
+      artistPage.songsParams,
+      artistPage.name,
+      artistPage.browseId,
+    )
+      .then((fetched) => {
+        const merged = mergeArtistSongs(initial, fetched);
+        if (!cancelled) {
+          setAllSongs(merged);
+        }
+        return merged;
+      })
+      .catch(() => initial);
+
+    songsFetchPromiseRef.current = fetchPromise;
+    return () => {
+      cancelled = true;
+    };
+  }, [artistPage]);
 
   const markThumbFailed = (key: string) =>
     setFailedThumbs((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
@@ -299,8 +367,8 @@ export function ArtistView({
   );
 
   const visibleSongs = useMemo(
-    () => sortedSongs.slice(0, songsVisibleCount),
-    [sortedSongs, songsVisibleCount],
+    () => sortedSongs.slice(0, songsExpanded ? 10 : 5),
+    [sortedSongs, songsExpanded],
   );
 
   const sortedPlayableTracks = useMemo(
@@ -308,22 +376,46 @@ export function ArtistView({
     [sortedSongs],
   );
 
-  useEffect(() => {
-    const el = songsSentinelRef.current;
-    if (!el || songsVisibleCount <= 5 || songsVisibleCount >= sortedSongs.length) {
+  const resolveFullSortedTracks = async (): Promise<Track[]> => {
+    if (allSongs && allSongs.length > 0) {
+      return sortArtistSongs(allSongs, songSort).map((entry) =>
+        dtoToTrack(entry.track),
+      );
+    }
+    if (songsFetchPromiseRef.current) {
+      try {
+        const fetched = await songsFetchPromiseRef.current;
+        if (fetched.length > 0) {
+          return sortArtistSongs(fetched, songSort).map((entry) =>
+            dtoToTrack(entry.track),
+          );
+        }
+      } catch {
+        // Usar canciones visibles como respaldo
+      }
+    }
+    return sortedPlayableTracks;
+  };
+
+  const handlePlayArtistTrack = async (track: Track) => {
+    const fullTracks = await resolveFullSortedTracks();
+    const targetIdx = fullTracks.findIndex(
+      (t) => (t.videoId || t.id) === (track.videoId || track.id),
+    );
+    if (targetIdx >= 0) {
+      onPlayTrack(fullTracks[targetIdx], fullTracks, targetIdx);
       return;
     }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setSongsVisibleCount((prev) => Math.min(sortedSongs.length, prev + 15));
-        }
-      },
-      { rootMargin: "180px" },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [songsVisibleCount, sortedSongs.length]);
+    const combined = [track, ...fullTracks];
+    onPlayTrack(track, combined, 0);
+  };
+
+  const handleShuffleAllSongs = async () => {
+    const fullTracks = await resolveFullSortedTracks();
+    if (fullTracks.length > 0) {
+      onShuffleArtist(fullTracks);
+    }
+  };
 
   useEffect(() => {
     const el = gridSentinelRef.current;
@@ -343,37 +435,6 @@ export function ArtistView({
     observer.observe(el);
     return () => observer.disconnect();
   }, [expandedShelf, expandedVisibleCount]);
-
-  const handleExpandAllSongs = async () => {
-    if (!artistPage) return;
-    if (allSongs) {
-      setSongsVisibleCount(Math.min(allSongs.length, 20));
-      return;
-    }
-    if (!artistPage.songsBrowseId) {
-      setSongsVisibleCount(artistPage.topSongs.length);
-      return;
-    }
-    setSongsLoading(true);
-    try {
-      const fetched = await getYtmArtistSongs(
-        artistPage.songsBrowseId,
-        artistPage.songsParams,
-        artistPage.name,
-        artistPage.browseId,
-      );
-      if (fetched.length > 0) {
-        setAllSongs(fetched);
-        setSongsVisibleCount(Math.min(fetched.length, 20));
-      } else {
-        setSongsVisibleCount(artistPage.topSongs.length);
-      }
-    } catch {
-      setSongsVisibleCount(artistPage.topSongs.length);
-    } finally {
-      setSongsLoading(false);
-    }
-  };
 
   const handleOpenExpandedShelf = async (shelf: YtmArtistShelfDto) => {
     setExpandedVisibleCount(24);
@@ -415,6 +476,8 @@ export function ArtistView({
   const heroBg = artistPage?.bannerUrl || artistPage?.avatarUrl || fallbackThumbnail;
   const bio = artistPage?.description?.trim() ?? "";
   const canCollapseBio = bio.length > 160;
+  const canExpandSongs =
+    sortedSongs.length > 5 || Boolean(artistPage?.songsBrowseId);
 
   if (loading && !artistPage) {
     return (
@@ -527,7 +590,7 @@ export function ArtistView({
           </div>
         )}
 
-        <div className="artist-grid">
+        <div className="shelf-expanded-grid">
           {visibleGrid.map((card, idx) => {
             const browseItem = artistCardToPlaylistItem(card);
             const isRound =
@@ -630,7 +693,7 @@ export function ArtistView({
               type="button"
               className="primary-cta"
               disabled={sortedPlayableTracks.length === 0}
-              onClick={() => onShuffleArtist(sortedPlayableTracks)}
+              onClick={() => void handleShuffleAllSongs()}
             >
               <span className="material-symbol" style={{ fontSize: 18 }}>
                 shuffle
@@ -663,7 +726,7 @@ export function ArtistView({
 
       {sortedSongs.length > 0 && (
         <section className="artist-songs-section" aria-label="Canciones más populares">
-          <div className="section-head">
+          <div className="section-header">
             <h2 className="section-title">Canciones más populares</h2>
             <div className="artist-sort-pills" role="group" aria-label="Ordenar canciones">
               {(
@@ -703,13 +766,13 @@ export function ArtistView({
                   className={`artist-song-row ${isCurrent ? "artist-song-row--active" : ""} ${
                     isMenuOpen ? "track-row--menu-open" : ""
                   }`}
-                  onClick={() => onPlayTrack(track, sortedPlayableTracks, idx)}
+                  onClick={() => void handlePlayArtistTrack(track)}
                   onMouseEnter={() => onPrefetchTrack?.(track)}
                   onMouseLeave={() => onCancelPrefetch?.()}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
-                      onPlayTrack(track, sortedPlayableTracks, idx);
+                      void handlePlayArtistTrack(track);
                     }
                   }}
                   onContextMenu={(e) => {
@@ -803,17 +866,13 @@ export function ArtistView({
             })}
           </div>
 
-          <div ref={songsSentinelRef} style={{ height: 4 }} />
-
-          {(songsVisibleCount <= 5 &&
-            (Boolean(artistPage?.songsBrowseId) || sortedSongs.length > 5)) && (
+          {canExpandSongs && (
             <button
               type="button"
               className="secondary-btn artist-songs-more-btn"
-              disabled={songsLoading}
-              onClick={() => void handleExpandAllSongs()}
+              onClick={() => setSongsExpanded((prev) => !prev)}
             >
-              {songsLoading ? "Cargando canciones…" : "Mostrar todas las canciones"}
+              {songsExpanded ? "Ver menos" : "Ver más"}
             </button>
           )}
         </section>

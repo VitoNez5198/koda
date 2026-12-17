@@ -187,6 +187,12 @@ pub struct YtmPlaylistDetail {
     pub subtitle: String,
     pub thumbnail_url: Option<String>,
     pub tracks: Vec<YtmTrack>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artist_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artist_browse_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -409,7 +415,7 @@ fn extract_banner_thumbnail(val: &Value) -> Option<String> {
             let tail = &normalized[slash_idx..];
             if let Some(eq_rel) = tail.find("=w").or_else(|| tail.find("=s")) {
                 let prefix = &normalized[..slash_idx + eq_rel];
-                return Some(format!("{prefix}=w1600-h666-p-l90-rj"));
+                return Some(format!("{prefix}=w1600-l90-rj"));
             }
         }
     }
@@ -1260,21 +1266,35 @@ pub async fn get_ytm_playlist_tracks(
             }
         });
 
-    let subtitle = header
+    let sub_a = header
         .and_then(|h| {
             h.get("subtitle")
-                .or_else(|| h.get("secondSubtitle"))
                 .or_else(|| h.get("monthlyListenerCount"))
                 .or_else(|| h.pointer("/subscriptionButton/subscribeButtonRenderer/subscriberCountText"))
         })
-        .and_then(extract_runs_text)
-        .unwrap_or_else(|| {
+        .and_then(extract_runs_text);
+    let sub_b = header
+        .and_then(|h| h.get("secondSubtitle"))
+        .and_then(extract_runs_text);
+    let subtitle = match (sub_a, sub_b) {
+        (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() && a != b => {
+            format!("{a} · {b}")
+        }
+        (Some(a), _) if !a.is_empty() => a,
+        (_, Some(b)) if !b.is_empty() => b,
+        _ => {
             if normalized.starts_with("UC") {
                 "Artista · YouTube Music".to_string()
             } else {
                 "YouTube Music".to_string()
             }
-        });
+        }
+    };
+
+    let description = header
+        .and_then(|h| h.get("description"))
+        .and_then(extract_runs_text)
+        .and_then(|raw| truncate_bio(&raw, 280));
 
     let thumbnail_url = header
         .and_then(|h| h.get("thumbnail"))
@@ -1414,6 +1434,9 @@ pub async fn get_ytm_playlist_tracks(
         subtitle,
         thumbnail_url,
         tracks,
+        artist_name: header_artist_name,
+        artist_browse_id: header_artist_browse_id,
+        description,
     })
 }
 
@@ -5337,7 +5360,7 @@ mod tests {
         assert_eq!(page.name, "TWICE");
         assert_eq!(page.monthly_listeners.as_deref(), Some("Público mensual: 115 M usuarios"));
         assert_eq!(page.subscribers.as_deref(), Some("19.6 M"));
-        assert!(page.banner_url.as_deref().unwrap_or("").contains("w1600-h666"));
+        assert!(page.banner_url.as_deref().unwrap_or("").contains("w1600-l90-rj"));
         assert_eq!(page.top_songs.len(), 1);
         assert_eq!(page.top_songs[0].play_count_text.as_deref(), Some("1373 M reproducciones"));
         assert!(page.top_songs[0].play_count_score > 0);

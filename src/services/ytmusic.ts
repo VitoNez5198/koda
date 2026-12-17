@@ -123,6 +123,9 @@ export interface YtmPlaylistDetail {
   subtitle: string;
   thumbnailUrl: string | null;
   tracks: YtmTrackDto[];
+  artistName?: string | null;
+  artistBrowseId?: string | null;
+  description?: string | null;
 }
 
 export interface YtmArtistTrackDto {

@@ -262,6 +262,19 @@ export function App() {
   const [artistLoading, setArtistLoading] = useState<boolean>(false);
   const [artistError, setArtistError] = useState<string | null>(null);
   const [ytmTracksByBrowseId, setYtmTracksByBrowseId] = useState<Record<string, Track[]>>({});
+  const [ytmMetaByBrowseId, setYtmMetaByBrowseId] = useState<
+    Record<
+      string,
+      {
+        title?: string;
+        subtitle?: string;
+        thumbnailUrl?: string;
+        artistName?: string;
+        artistBrowseId?: string;
+        description?: string;
+      }
+    >
+  >({});
   const [playlistLoading, setPlaylistLoading] = useState<boolean>(false);
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>("all");
   const [librarySort, setLibrarySort] = useState<LibrarySort>(() => {
@@ -1591,7 +1604,22 @@ export function App() {
     }
 
     const cached = ytmTracksByBrowseId[item.browseId];
+    const cachedMeta = ytmMetaByBrowseId[item.browseId];
     if (cached) {
+      if (cachedMeta) {
+        setActiveBrowseItem((prev) => {
+          if (!prev || prev.browseId !== item.browseId) return prev;
+          return {
+            ...prev,
+            title: cachedMeta.title || prev.title,
+            subtitle: cachedMeta.subtitle || prev.subtitle,
+            thumbnailUrl: prev.thumbnailUrl || cachedMeta.thumbnailUrl,
+            artistName: cachedMeta.artistName ?? prev.artistName,
+            artistBrowseId: cachedMeta.artistBrowseId ?? prev.artistBrowseId,
+            description: cachedMeta.description ?? prev.description,
+          };
+        });
+      }
       if (autoPlay && cached[0]) {
         void startTrackPlayback(cached[0], {
           contextQueue: cached,
@@ -1608,23 +1636,40 @@ export function App() {
     try {
       const detail = await getYtmPlaylistTracks(item.browseId);
       const tracks = detail.tracks.map(dtoToTrack);
+      const resolvedTitle =
+        detail.title && detail.title !== "Lista de YouTube Music"
+          ? detail.title
+          : undefined;
+      const resolvedSub =
+        detail.subtitle && detail.subtitle !== "YouTube Music"
+          ? detail.subtitle
+          : undefined;
+
       setYtmTracksByBrowseId((prev) => ({
         ...prev,
         [item.browseId!]: tracks,
+      }));
+      setYtmMetaByBrowseId((prev) => ({
+        ...prev,
+        [item.browseId!]: {
+          title: resolvedTitle,
+          subtitle: resolvedSub,
+          thumbnailUrl: detail.thumbnailUrl || undefined,
+          artistName: detail.artistName || undefined,
+          artistBrowseId: detail.artistBrowseId || undefined,
+          description: detail.description || undefined,
+        },
       }));
       setActiveBrowseItem((prev) => {
         if (!prev || prev.browseId !== item.browseId) return prev;
         return {
           ...prev,
-          title:
-            detail.title && detail.title !== "Lista de YouTube Music"
-              ? detail.title
-              : prev.title,
-          subtitle:
-            detail.subtitle && detail.subtitle !== "YouTube Music"
-              ? detail.subtitle
-              : prev.subtitle,
+          title: resolvedTitle ?? prev.title,
+          subtitle: resolvedSub ?? prev.subtitle,
           thumbnailUrl: prev.thumbnailUrl || detail.thumbnailUrl || undefined,
+          artistName: detail.artistName || prev.artistName,
+          artistBrowseId: detail.artistBrowseId || prev.artistBrowseId,
+          description: detail.description || prev.description,
         };
       });
       if (autoPlay && tracks[0]) {
@@ -2744,6 +2789,19 @@ export function App() {
                   }
                 }}
                 onSelectQuickItem={(item) => void openPlaylistOrBrowseItem(item, false)}
+                onOpenArtist={(browseId, name) => {
+                  if (browseId) {
+                    void openArtistPage(browseId, name);
+                    return;
+                  }
+                  setExpandedPlayerOpen(false);
+                  setActivePlaylistId(null);
+                  setActiveBrowseItem(null);
+                  setActiveArtist(null);
+                  setExpandedShelf(null);
+                  setSearchFilter("artists");
+                  setSearchQuery(name.split(",")[0]?.trim() || name);
+                }}
                 onOpenTrackMenu={(e, track, playlist) =>
                   openTrackMenu(e, track, playlist, false)
                 }

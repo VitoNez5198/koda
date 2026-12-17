@@ -5,6 +5,9 @@ export interface PlaylistItem {
   browseId?: string;
   title: string;
   subtitle: string;
+  artistName?: string;
+  artistBrowseId?: string;
+  description?: string;
   category: LibraryCategory;
   coverGradient: string;
   thumbnailUrl?: string;
