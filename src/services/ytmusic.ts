@@ -77,6 +77,8 @@ export interface YtmSearchResult {
   artists: YtmCardDto[];
   videos: YtmTrackDto[];
   moreResults: YtmSearchMoreItemDto[];
+  continuationToken?: string | null;
+  visitorData?: string | null;
 }
 
 export interface YtmLibraryResult {
@@ -311,6 +313,18 @@ export async function searchYtm(
   filter: SearchFilter = "all",
 ): Promise<YtmSearchResult> {
   return invoke<YtmSearchResult>("search_ytm", { query, filter });
+}
+
+export async function searchYtmMore(
+  continuation: string,
+  visitorData: string | null | undefined,
+  filter: SearchFilter,
+): Promise<YtmSearchResult> {
+  return invoke<YtmSearchResult>("search_ytm_more", {
+    continuation,
+    visitorData: visitorData ?? null,
+    filter,
+  });
 }
 
 export async function resolveAudioStream(

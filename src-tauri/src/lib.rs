@@ -25,6 +25,7 @@ pub fn run() {
             ytmusic::get_ytm_home,
             ytmusic::get_ytm_playlist_tracks,
             ytmusic::search_ytm,
+            ytmusic::search_ytm_more,
             ytmusic::resolve_audio_stream,
             ytmusic::get_ytm_radio_mix,
             ytmusic::get_lyrics,

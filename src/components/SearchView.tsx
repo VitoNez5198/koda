@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import playIcon from "../assets/icons/play.svg";
 import { PlaylistItem, Track, formatTime } from "../data/mockLibrary";
 import {
@@ -15,6 +15,9 @@ interface SearchViewProps {
   onFilterChange: (filter: SearchFilter) => void;
   results: YtmSearchResult | null;
   loading: boolean;
+  loadingMore?: boolean;
+  hasMore?: boolean;
+  onLoadMore?: () => void;
   error: string | null;
   currentTrackId: string;
   activeMenuTrackId: string | null;
@@ -51,6 +54,9 @@ export function SearchView({
   onFilterChange,
   results,
   loading,
+  loadingMore = false,
+  hasMore = false,
+  onLoadMore,
   error,
   currentTrackId,
   activeMenuTrackId,
@@ -62,8 +68,28 @@ export function SearchView({
   onCancelPrefetch,
 }: SearchViewProps) {
   const [failedThumbs, setFailedThumbs] = useState<Record<string, boolean>>({});
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const markThumbFailed = (key: string) =>
     setFailedThumbs((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+
+  useEffect(() => {
+    const el = loadMoreSentinelRef.current;
+    if (!el || filter === "all" || loading || loadingMore || !hasMore || !onLoadMore) {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          onLoadMore();
+        }
+      },
+      { rootMargin: "320px" },
+    );
+
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [filter, loading, loadingMore, hasMore, onLoadMore, results]);
 
   const songs = (results?.songs ?? []).map(dtoToTrack);
   const videos = (results?.videos ?? []).map(dtoToTrack);
@@ -281,7 +307,7 @@ export function SearchView({
         <h2 className="section-title">{title}</h2>
       </div>
       <div className="mixes-grid">
-        {cards.slice(0, 12).map((card) => {
+        {cards.map((card) => {
           const thumbKey = `s-cd:${card.id}:${card.thumbnailUrl ?? ""}`;
           const showImg = Boolean(card.thumbnailUrl && !failedThumbs[thumbKey]);
           return (
@@ -323,7 +349,7 @@ export function SearchView({
         <h2 className="section-title">Artistas</h2>
       </div>
       <div className="mixes-grid">
-        {artistList.slice(0, 12).map((artist) => {
+        {artistList.map((artist) => {
           const thumbKey = `s-ar:${artist.id}:${artist.thumbnailUrl ?? ""}`;
           const showImg = Boolean(artist.thumbnailUrl && !failedThumbs[thumbKey]);
           return (
@@ -595,6 +621,13 @@ export function SearchView({
             <section aria-label="Canciones">
               <div className="section-header" style={{ marginBottom: 8 }}>
                 <h2 className="section-title">Canciones</h2>
+                <button
+                  type="button"
+                  className="shelf-more-btn"
+                  onClick={() => onFilterChange("songs")}
+                >
+                  Ver todas
+                </button>
               </div>
               {renderTrackList(displaySongs)}
             </section>
@@ -822,6 +855,28 @@ export function SearchView({
             <p>No encontramos artistas para &ldquo;{query}&rdquo;.</p>
           </div>
         )
+      )}
+
+      {!loading && !error && hasAny && filter !== "all" && (hasMore || loadingMore) && (
+        <div className="search-load-more-wrap">
+          <div ref={loadMoreSentinelRef} style={{ height: 1, width: "100%" }} />
+          {loadingMore ? (
+            <div className="artist-loading-row">
+              <span className="material-symbol spin-icon" style={{ fontSize: 18 }}>
+                progress_activity
+              </span>
+              <span>Cargando más resultados…</span>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="shelf-more-btn"
+              onClick={() => onLoadMore?.()}
+            >
+              Cargar más
+            </button>
+          )}
+        </div>
       )}
     </main>
   );

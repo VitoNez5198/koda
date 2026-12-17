@@ -59,6 +59,7 @@ import {
   getYtmTrackInfo,
   resolveAudioStream,
   searchYtm,
+  searchYtmMore,
 } from "./services/ytmusic";
 
 const GUEST_ACCOUNT: YtmAccount = {
@@ -70,6 +71,24 @@ const GUEST_ACCOUNT: YtmAccount = {
 
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function mergeUniqueByKey<T>(
+  prev: T[],
+  next: T[],
+  getKey: (item: T) => string,
+): { items: T[]; added: number } {
+  const seen = new Set(prev.map(getKey).filter(Boolean));
+  const merged = [...prev];
+  let added = 0;
+  for (const item of next) {
+    const key = getKey(item);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(item);
+    added += 1;
+  }
+  return { items: merged, added };
 }
 
 function formatErrorMessage(err: unknown, fallback: string): string {
@@ -309,6 +328,7 @@ export function App() {
   const [searchFilter, setSearchFilter] = useState<SearchFilter>("all");
   const [searchResults, setSearchResults] = useState<YtmSearchResult | null>(null);
   const [searchLoading, setSearchLoading] = useState<boolean>(false);
+  const [searchLoadingMore, setSearchLoadingMore] = useState<boolean>(false);
   const [searchError, setSearchError] = useState<string | null>(null);
 
   const [trackInfoById, setTrackInfoById] = useState<Record<string, YtmTrackInfo>>({});
@@ -360,6 +380,8 @@ export function App() {
   const [updateDismissed, setUpdateDismissed] = useState<boolean>(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchSessionIdRef = useRef<number>(0);
+  const searchLoadingMoreRef = useRef<boolean>(false);
   const toastTimerRef = useRef<number | null>(null);
   const audioARef = useRef<HTMLAudioElement | null>(null);
   const audioBRef = useRef<HTMLAudioElement | null>(null);
@@ -769,6 +791,10 @@ export function App() {
   }, [stopAllAudio, syncAccountData]);
 
   useEffect(() => {
+    searchSessionIdRef.current += 1;
+    searchLoadingMoreRef.current = false;
+    setSearchLoadingMore(false);
+
     const trimmed = searchQuery.trim();
     if (!trimmed) {
       setSearchResults(null);
@@ -778,13 +804,14 @@ export function App() {
     }
 
     let cancelled = false;
+    const sessionId = searchSessionIdRef.current;
     setSearchLoading(true);
     setSearchError(null);
 
     const timer = window.setTimeout(() => {
       searchYtm(trimmed, searchFilter)
         .then((res) => {
-          if (!cancelled) {
+          if (!cancelled && searchSessionIdRef.current === sessionId) {
             setSearchResults(res);
             res.songs
               .slice(0, 3)
@@ -793,7 +820,7 @@ export function App() {
           }
         })
         .catch((err) => {
-          if (!cancelled) {
+          if (!cancelled && searchSessionIdRef.current === sessionId) {
             setSearchError(
               typeof err === "string"
                 ? err
@@ -802,7 +829,7 @@ export function App() {
           }
         })
         .finally(() => {
-          if (!cancelled) {
+          if (!cancelled && searchSessionIdRef.current === sessionId) {
             setSearchLoading(false);
           }
         });
@@ -813,6 +840,84 @@ export function App() {
       window.clearTimeout(timer);
     };
   }, [searchQuery, searchFilter]);
+
+  const handleLoadMoreSearch = useCallback(async () => {
+    const token = searchResults?.continuationToken;
+    if (
+      searchFilter === "all" ||
+      searchLoading ||
+      searchLoadingMoreRef.current ||
+      !token
+    ) {
+      return;
+    }
+
+    const sessionId = searchSessionIdRef.current;
+    const activeFilter = searchFilter;
+    const visitorData = searchResults?.visitorData ?? null;
+    searchLoadingMoreRef.current = true;
+    setSearchLoadingMore(true);
+
+    try {
+      const res = await searchYtmMore(token, visitorData, activeFilter);
+      if (searchSessionIdRef.current !== sessionId) return;
+
+      setSearchResults((prev) => {
+        if (!prev) return prev;
+        const songsRes = mergeUniqueByKey(prev.songs, res.songs, (t) => t.videoId || t.id);
+        const videosRes = mergeUniqueByKey(prev.videos, res.videos, (t) => t.videoId || t.id);
+        const albumsRes = mergeUniqueByKey(prev.albums, res.albums, (c) => c.browseId || c.id);
+        const playlistsRes = mergeUniqueByKey(
+          prev.playlists,
+          res.playlists,
+          (c) => c.browseId || c.id,
+        );
+        const artistsRes = mergeUniqueByKey(prev.artists, res.artists, (c) => c.browseId || c.id);
+
+        const activeAdded =
+          activeFilter === "songs"
+            ? songsRes.added
+            : activeFilter === "videos"
+              ? videosRes.added
+              : activeFilter === "albums"
+                ? albumsRes.added
+                : activeFilter === "playlists"
+                  ? playlistsRes.added
+                  : activeFilter === "artists"
+                    ? artistsRes.added
+                    : songsRes.added +
+                      videosRes.added +
+                      albumsRes.added +
+                      playlistsRes.added +
+                      artistsRes.added;
+
+        const nextToken =
+          res.continuationToken && res.continuationToken !== token && activeAdded > 0
+            ? res.continuationToken
+            : null;
+
+        return {
+          ...prev,
+          songs: songsRes.items,
+          videos: videosRes.items,
+          albums: albumsRes.items,
+          playlists: playlistsRes.items,
+          artists: artistsRes.items,
+          continuationToken: nextToken,
+          visitorData: res.visitorData ?? prev.visitorData,
+        };
+      });
+    } catch {
+      if (searchSessionIdRef.current === sessionId) {
+        setSearchResults((prev) => (prev ? { ...prev, continuationToken: null } : prev));
+      }
+    } finally {
+      if (searchSessionIdRef.current === sessionId) {
+        searchLoadingMoreRef.current = false;
+        setSearchLoadingMore(false);
+      }
+    }
+  }, [searchFilter, searchLoading, searchResults]);
 
   useEffect(() => {
     const vol = isMuted ? 0 : volume / 100;
@@ -2685,6 +2790,9 @@ export function App() {
                 onFilterChange={setSearchFilter}
                 results={searchResults}
                 loading={searchLoading}
+                loadingMore={searchLoadingMore}
+                hasMore={Boolean(searchFilter !== "all" && searchResults?.continuationToken)}
+                onLoadMore={() => void handleLoadMoreSearch()}
                 error={searchError}
                 currentTrackId={currentTrack.id}
                 activeMenuTrackId={activeMenuTrackId}

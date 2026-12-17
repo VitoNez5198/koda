@@ -144,6 +144,8 @@ pub struct YtmSearchResult {
     pub artists: Vec<YtmCard>,
     pub videos: Vec<YtmTrack>,
     pub more_results: Vec<YtmSearchMoreItem>,
+    pub continuation_token: Option<String>,
+    pub visitor_data: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -971,6 +973,16 @@ fn extract_continuation_token(val: &Value) -> Option<String> {
             }
         }
     }
+
+    let mut cmds = Vec::new();
+    collect_keyed_objects(val, "continuationCommand", &mut cmds);
+    for c in cmds {
+        if let Some(tok) = c.get("token").and_then(|v| v.as_str()) {
+            if !tok.is_empty() {
+                return Some(tok.to_string());
+            }
+        }
+    }
     None
 }
 
@@ -1707,24 +1719,31 @@ fn parse_search_response(json_val: &Value, filter: Option<&str>) -> YtmSearchRes
         }
     }
 
-    let mut item_sections = Vec::new();
-    collect_keyed_objects(json_val, "itemSectionRenderer", &mut item_sections);
-    for section in item_sections {
-        let Some(contents) = section.get("contents").and_then(|c| c.as_array()) else {
-            continue;
-        };
-        for entry in contents {
-            let Some(item) = entry.get("musicResponsiveListItemRenderer") else {
+    let include_more = filter.is_none() || filter == Some("all");
+    for (container_key, items_key) in [
+        ("itemSectionRenderer", "contents"),
+        ("musicShelfContinuation", "contents"),
+        ("appendContinuationItemsAction", "continuationItems"),
+    ] {
+        let mut sections = Vec::new();
+        collect_keyed_objects(json_val, container_key, &mut sections);
+        for section in sections {
+            let Some(entries) = section.get(items_key).and_then(|c| c.as_array()) else {
                 continue;
             };
-            if !seen_ptrs.insert(item as *const Value as usize) {
-                continue;
+            for entry in entries {
+                let Some(item) = entry.get("musicResponsiveListItemRenderer") else {
+                    continue;
+                };
+                if !seen_ptrs.insert(item as *const Value as usize) {
+                    continue;
+                }
+                classify_item("", item, include_more);
             }
-            classify_item("", item, filter.is_none() || filter == Some("all"));
         }
     }
 
-    if more_results.is_empty() && (filter.is_none() || filter == Some("all")) {
+    if more_results.is_empty() && include_more {
         for card in albums
             .iter()
             .chain(playlists.iter())
@@ -1743,6 +1762,14 @@ fn parse_search_response(json_val: &Value, filter: Option<&str>) -> YtmSearchRes
         }
     }
 
+    let continuation_token = extract_continuation_token(json_val);
+    let visitor_data = json_val
+        .get("responseContext")
+        .and_then(|r| r.get("visitorData"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty());
+
     YtmSearchResult {
         top_result,
         songs,
@@ -1751,6 +1778,22 @@ fn parse_search_response(json_val: &Value, filter: Option<&str>) -> YtmSearchRes
         artists,
         videos,
         more_results,
+        continuation_token,
+        visitor_data,
+    }
+}
+
+fn empty_search_result() -> YtmSearchResult {
+    YtmSearchResult {
+        top_result: None,
+        songs: Vec::new(),
+        albums: Vec::new(),
+        playlists: Vec::new(),
+        artists: Vec::new(),
+        videos: Vec::new(),
+        more_results: Vec::new(),
+        continuation_token: None,
+        visitor_data: None,
     }
 }
 
@@ -1762,15 +1805,7 @@ pub async fn search_ytm(
 ) -> Result<YtmSearchResult, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
-        return Ok(YtmSearchResult {
-            top_result: None,
-            songs: Vec::new(),
-            albums: Vec::new(),
-            playlists: Vec::new(),
-            artists: Vec::new(),
-            videos: Vec::new(),
-            more_results: Vec::new(),
-        });
+        return Ok(empty_search_result());
     }
 
     let mut payload = json!({ "query": trimmed });
@@ -1781,6 +1816,28 @@ pub async fn search_ytm(
     }
 
     let json_val = innertube_post(&app, "search", payload).await?;
+    Ok(parse_search_response(&json_val, filter.as_deref()))
+}
+
+#[tauri::command]
+pub async fn search_ytm_more(
+    app: AppHandle,
+    continuation: String,
+    visitor_data: Option<String>,
+    filter: Option<String>,
+) -> Result<YtmSearchResult, String> {
+    let trimmed = continuation.trim();
+    if trimmed.is_empty() {
+        return Ok(empty_search_result());
+    }
+
+    let json_val = innertube_post_with_visitor(
+        &app,
+        "search",
+        json!({ "continuation": trimmed }),
+        visitor_data.as_deref(),
+    )
+    .await?;
     Ok(parse_search_response(&json_val, filter.as_deref()))
 }
 
@@ -5970,5 +6027,73 @@ mod tests {
         let jhayco_idx = names.iter().position(|&n| n == "Jhayco").unwrap();
         assert!(ozuna_idx < jhayco_idx);
         assert!(arc_idx < jhayco_idx);
+    }
+
+    #[test]
+    fn parses_search_continuation_page_and_next_token() {
+        let cont_albums = json!({
+            "responseContext": { "visitorData": "v_tok_1" },
+            "continuationContents": {
+                "musicShelfContinuation": {
+                    "contents": [
+                        {
+                            "musicResponsiveListItemRenderer": {
+                                "flexColumns": [
+                                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Un Verano Sin Ti" }] } } },
+                                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Álbum • Bad Bunny • 2022" }] } } }
+                                ],
+                                "navigationEndpoint": {
+                                    "browseEndpoint": {
+                                        "browseId": "MPREb_uvst",
+                                        "browseEndpointContextSupportedConfigs": {
+                                            "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ALBUM" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    "continuations": [
+                        { "nextContinuationData": { "continuation": "CONT_NEXT_2" } }
+                    ]
+                }
+            }
+        });
+
+        let parsed_albums = parse_search_response(&cont_albums, Some("albums"));
+        assert_eq!(parsed_albums.albums.len(), 1);
+        assert_eq!(parsed_albums.albums[0].browse_id, "MPREb_uvst");
+        assert_eq!(parsed_albums.continuation_token.as_deref(), Some("CONT_NEXT_2"));
+        assert_eq!(parsed_albums.visitor_data.as_deref(), Some("v_tok_1"));
+
+        let cont_songs = json!({
+            "onResponseReceivedActions": [{
+                "appendContinuationItemsAction": {
+                    "continuationItems": [
+                        {
+                            "musicResponsiveListItemRenderer": {
+                                "playlistItemData": { "videoId": "vid_song_99" },
+                                "flexColumns": [
+                                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "La Canción" }] } } },
+                                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "J Balvin, Bad Bunny • 4:02" }] } } }
+                                ]
+                            }
+                        },
+                        {
+                            "continuationItemRenderer": {
+                                "continuationEndpoint": {
+                                    "continuationCommand": { "token": "CONT_CMD_3" }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }]
+        });
+
+        let parsed_songs = parse_search_response(&cont_songs, Some("songs"));
+        assert_eq!(parsed_songs.songs.len(), 1);
+        assert_eq!(parsed_songs.songs[0].video_id, "vid_song_99");
+        assert_eq!(parsed_songs.continuation_token.as_deref(), Some("CONT_CMD_3"));
     }
 }
