@@ -986,8 +986,112 @@ fn extract_continuation_token(val: &Value) -> Option<String> {
     None
 }
 
+fn is_personal_mix_shelf(title: &str, layout: &str, items: &[YtmHomeShelfItem]) -> bool {
+    if layout != "cards" {
+        return false;
+    }
+    let lower = title.trim().to_lowercase();
+    if ["mixes para ti", "mixed for you", "mixes diarios", "tus mixes"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        return true;
+    }
+    let mix_card_count = items
+        .iter()
+        .filter_map(|item| item.card.as_ref())
+        .filter(|card| {
+            let t = card.title.to_lowercase();
+            t.contains("mix") || t.contains("supermix")
+        })
+        .count();
+    mix_card_count >= 2
+}
+
+fn classify_home_shelf_priority(
+    title: &str,
+    layout: &str,
+    items: &[YtmHomeShelfItem],
+) -> Option<u8> {
+    let lower = title.trim().to_lowercase();
+    if lower.starts_with("lo nuevo de ")
+        || lower.starts_with("nuevo de ")
+        || lower.starts_with("new from ")
+        || lower.starts_with("presentando")
+        || lower.starts_with("destacado:")
+        || lower.starts_with("featured:")
+        || ["podcast", "episodio", "audiolibro", "comedia"]
+            .iter()
+            .any(|k| lower.contains(k))
+    {
+        return None;
+    }
+
+    if is_personal_mix_shelf(title, layout, items)
+        || lower.contains("volver a escuchar")
+        || lower.contains("listen again")
+    {
+        return Some(0);
+    }
+
+    if [
+        "selecciones rápidas",
+        "quick picks",
+        "mixes de canciones",
+        "de tu biblioteca",
+        "from your library",
+        "favoritos olvidados",
+        "forgotten favorites",
+        "en repetición",
+        "on repeat",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        return Some(1);
+    }
+
+    if [
+        "para ti",
+        "for you",
+        "recomendad",
+        "recommended",
+        "porque escuchaste",
+        "because you listened",
+        "similares a",
+        "similar to",
+        "descubrir",
+        "discover",
+        "tus artistas",
+        "mix",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        return Some(2);
+    }
+
+    if [
+        "éxitos",
+        "charts",
+        "tendencias",
+        "trending",
+        "nuevos lanzamientos",
+        "new releases",
+        "populares",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+        || lower.starts_with("top ")
+    {
+        return Some(4);
+    }
+
+    Some(3)
+}
+
 fn parse_home_shelves(pages: &[Value]) -> Vec<YtmHomeShelf> {
-    let mut shelves: Vec<YtmHomeShelf> = Vec::new();
+    let mut ranked: Vec<(u8, YtmHomeShelf)> = Vec::new();
     let mut seen_titles: HashSet<String> = HashSet::new();
 
     for page in pages {
@@ -1075,26 +1179,46 @@ fn parse_home_shelves(pages: &[Value]) -> Vec<YtmHomeShelf> {
                 continue;
             }
 
-            let id = format!(
-                "shelf-{}",
-                shelves.len() + 1
-            );
-            shelves.push(YtmHomeShelf {
-                id,
-                title,
-                layout: layout.to_string(),
-                items,
-            });
-            if shelves.len() >= 10 {
+            let Some(tier) = classify_home_shelf_priority(&title, layout, &items) else {
+                continue;
+            };
+
+            ranked.push((
+                tier,
+                YtmHomeShelf {
+                    id: String::new(),
+                    title,
+                    layout: layout.to_string(),
+                    items,
+                },
+            ));
+            if ranked.len() >= 18 {
                 break;
             }
         }
-        if shelves.len() >= 10 {
+        if ranked.len() >= 18 {
             break;
         }
     }
 
-    shelves
+    ranked.sort_by_key(|(tier, _)| *tier);
+    ranked
+        .into_iter()
+        .take(10)
+        .enumerate()
+        .map(|(idx, (_, mut shelf))| {
+            shelf.id = format!("shelf-{}", idx + 1);
+            shelf
+        })
+        .collect()
+}
+
+fn has_personal_mixes_shelf(pages: &[Value]) -> bool {
+    let current = parse_home_shelves(pages);
+    current.len() >= 10
+        && current
+            .iter()
+            .any(|s| is_personal_mix_shelf(&s.title, &s.layout, &s.items))
 }
 
 #[tauri::command]
@@ -1107,7 +1231,10 @@ pub async fn get_ytm_home(app: AppHandle) -> Result<YtmHomeResult, String> {
         .map(|s| s.to_string());
 
     let mut pages = vec![page1];
-    for _ in 0..2 {
+    for _ in 0..4 {
+        if pages.len() >= 2 && has_personal_mixes_shelf(&pages) {
+            break;
+        }
         let Some(token) = pages.last().and_then(extract_continuation_token) else {
             break;
         };
@@ -5534,6 +5661,77 @@ mod tests {
         assert_eq!(shelves[1].title, "Mixes de canciones");
         assert_eq!(shelves[1].layout, "tracks");
         assert_eq!(shelves[1].items.len(), 2);
+    }
+
+    #[test]
+    fn prioritizes_personal_mixes_and_filters_generic_new_from_promos() {
+        let mk_card_shelf = |title: &str, items: Vec<Value>| {
+            json!({
+                "musicCarouselShelfRenderer": {
+                    "header": {
+                        "musicCarouselShelfBasicHeaderRenderer": {
+                            "title": { "runs": [{ "text": title }] }
+                        }
+                    },
+                    "contents": items
+                }
+            })
+        };
+        let card = |title: &str, bid: &str| {
+            json!({
+                "musicTwoRowItemRenderer": {
+                    "title": { "runs": [{ "text": title }] },
+                    "subtitle": { "runs": [{ "text": "YouTube Music" }] },
+                    "navigationEndpoint": {
+                        "browseEndpoint": {
+                            "browseId": bid,
+                            "browseEndpointContextSupportedConfigs": {
+                                "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_PLAYLIST" }
+                            }
+                        }
+                    }
+                }
+            })
+        };
+
+        let page = json!({
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [
+                                        mk_card_shelf("Lo Nuevo de Maluma y Grupo Niche", vec![
+                                            card("Tema 1", "MPREb_promo1"),
+                                            card("Tema 2", "MPREb_promo2")
+                                        ]),
+                                        mk_card_shelf("Nuevos lanzamientos", vec![
+                                            card("Album A", "MPREb_rel1"),
+                                            card("Album B", "MPREb_rel2")
+                                        ]),
+                                        mk_card_shelf("Tendencias", vec![
+                                            card("Hit 1", "VL_trend1"),
+                                            card("Hit 2", "VL_trend2")
+                                        ]),
+                                        mk_card_shelf("Mixes para ti", vec![
+                                            card("Mi Supermix", "RDTMAK_super"),
+                                            card("Mi Mix 1", "RDTMAK_mix1")
+                                        ])
+                                    ]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+
+        let shelves = parse_home_shelves(&[page]);
+        let titles: Vec<&str> = shelves.iter().map(|s| s.title.as_str()).collect();
+        assert!(!titles.iter().any(|t| t.contains("Maluma")));
+        assert_eq!(titles, vec!["Mixes para ti", "Nuevos lanzamientos", "Tendencias"]);
+        assert!(has_personal_mixes_shelf(&[]) == false);
     }
 
     #[test]

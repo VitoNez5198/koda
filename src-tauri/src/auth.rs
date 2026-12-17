@@ -283,7 +283,7 @@ pub async fn open_ytm_login(
     let raw_url = if force_choose_account.unwrap_or(false) {
         "https://accounts.google.com/AccountChooser?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F"
     } else {
-        "https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F"
+        "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F"
     };
 
     let login_url = Url::parse(raw_url).map_err(|e| format!("URL inválida: {e}"))?;
@@ -373,6 +373,36 @@ pub async fn open_ytm_login(
     Ok(())
 }
 
+fn should_delete_cookie_on_logout(origin: &str, name: &str) -> bool {
+    if origin.contains("youtube.com") {
+        return true;
+    }
+
+    matches!(
+        name,
+        "SID"
+            | "HSID"
+            | "SSID"
+            | "APISID"
+            | "SAPISID"
+            | "SIDCC"
+            | "LSID"
+            | "OSID"
+            | "__Secure-1PSID"
+            | "__Secure-3PSID"
+            | "__Secure-1PAPISID"
+            | "__Secure-3PAPISID"
+            | "__Secure-1PSIDCC"
+            | "__Secure-3PSIDCC"
+            | "__Secure-1PSIDTS"
+            | "__Secure-3PSIDTS"
+            | "__Host-1PLSID"
+            | "__Host-3PLSID"
+            | "__Secure-OSID"
+            | "LOGIN_INFO"
+    )
+}
+
 #[tauri::command]
 pub async fn logout_ytm(app: AppHandle) -> Result<YtmAccount, String> {
     if let Some(login_win) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
@@ -400,7 +430,9 @@ pub async fn logout_ytm(app: AppHandle) -> Result<YtmAccount, String> {
             if let Ok(url) = Url::parse(origin) {
                 if let Ok(cookies) = main_win.cookies_for_url(url) {
                     for cookie in cookies {
-                        let _ = main_win.delete_cookie(cookie);
+                        if should_delete_cookie_on_logout(origin, cookie.name()) {
+                            let _ = main_win.delete_cookie(cookie);
+                        }
                     }
                 }
             }
@@ -410,4 +442,31 @@ pub async fn logout_ytm(app: AppHandle) -> Result<YtmAccount, String> {
     let guest = YtmAccount::default();
     let _ = app.emit("ytm-auth-changed", guest.clone());
     Ok(guest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_delete_cookie_on_logout;
+
+    #[test]
+    fn logout_preserves_google_2fa_trusted_device_cookies() {
+        for name in ["SID", "SAPISID", "__Secure-3PSID", "LSID"] {
+            assert!(should_delete_cookie_on_logout("https://accounts.google.com", name));
+        }
+
+        for origin in ["https://accounts.google.com", "https://google.com"] {
+            for trusted in ["SMSV", "NID", "ACCOUNT_CHOOSER", "__Host-GAPS", "GAPS", "AEC"] {
+                assert!(
+                    !should_delete_cookie_on_logout(origin, trusted),
+                    "should preserve {trusted} on {origin}"
+                );
+            }
+        }
+
+        for origin in ["https://music.youtube.com", "https://www.youtube.com"] {
+            for name in ["SID", "SAPISID", "SMSV", "VISITOR_INFO1_LIVE"] {
+                assert!(should_delete_cookie_on_logout(origin, name));
+            }
+        }
+    }
 }
