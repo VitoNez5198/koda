@@ -1,4 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { CSSProperties, useEffect, useState } from "react";
 import abbeyRoadImg from "../assets/albums/abbey-road.jpg";
 import afterHoursImg from "../assets/albums/after-hours.jpg";
@@ -22,6 +23,8 @@ import {
   handleLiquidPointerLeave,
   handleLiquidPointerMove,
 } from "../utils/liquidSpecular";
+
+const TERMS_URL = "https://github.com/VitoNez5198/koda/blob/main/TERMS.md";
 
 interface LoginViewProps {
   authError: string | null;
@@ -409,7 +412,18 @@ export function LoginView({
           {authError && <div className="login-error-banner">{authError}</div>}
 
           <p className="login-terms">
-            Al continuar, aceptas los términos y condiciones
+            Al continuar, aceptas los{" "}
+            <button
+              type="button"
+              className="login-terms__link"
+              onClick={() => {
+                void openUrl(TERMS_URL).catch(() => {
+                  window.open(TERMS_URL, "_blank", "noopener,noreferrer");
+                });
+              }}
+            >
+              términos y condiciones
+            </button>
           </p>
         </section>
       </main>
