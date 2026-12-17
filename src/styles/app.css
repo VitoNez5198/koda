@@ -232,12 +232,17 @@ input:focus-visible {
   border: 1px solid var(--border-subtle);
   border-radius: 9999px;
   padding: 0 16px 0 40px;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
 }
 
 .search-field:focus-within {
-  border-color: var(--accent);
+  border-color: color-mix(in oklab, var(--accent) 52%, rgba(255, 255, 255, 0.22));
   background: #2c303b;
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 16%, transparent);
+}
+
+.search-field:focus-within .search-field__icon {
+  color: color-mix(in oklab, var(--accent) 68%, var(--text-primary));
 }
 
 .search-field__icon {
@@ -246,6 +251,7 @@ input:focus-visible {
   color: var(--text-secondary);
   font-size: 18px;
   pointer-events: none;
+  transition: color 0.16s ease;
 }
 
 .search-field__input {
@@ -255,6 +261,12 @@ input:focus-visible {
   outline: none;
   font-size: 14px;
   color: var(--text-primary);
+  caret-color: color-mix(in oklab, var(--accent) 75%, white);
+}
+
+.search-field__input:focus,
+.search-field__input:focus-visible {
+  outline: none;
 }
 
 .search-field__input::placeholder {
@@ -2799,8 +2811,12 @@ input:focus-visible {
 }
 
 :root[data-liquid-glass="on"] .search-field:focus-within {
-  border-color: var(--accent);
+  border-color: color-mix(in oklab, var(--accent) 54%, rgba(255, 255, 255, 0.28));
   background-color: rgba(40, 45, 62, 0.68);
+  box-shadow:
+    0 0 0 3px color-mix(in oklab, var(--accent) 16%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06);
 }
 
 :root[data-liquid-glass="on"] .app-toast {
