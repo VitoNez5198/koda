@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import backIcon from "../assets/icons/back.svg";
 import forwardIcon from "../assets/icons/forward.svg";
 import paletteIcon from "../assets/icons/palette.svg";
-import soniqMarkIcon from "../assets/icons/soniq-mark.svg";
+import { KodaMark } from "./KodaMark";
 import { ACCENT_PRESETS, ThemeSettings } from "../data/theme";
 import {
   handleLiquidPointerLeave,
@@ -119,7 +119,7 @@ export function TopHeader({
 
   const activePreset = ACCENT_PRESETS.find((p) => p.id === theme.presetId);
   const displayName = account.connected ? account.name : "Iniciar sesión";
-  const initial = (account.name || "S").slice(0, 1).toUpperCase();
+  const initial = (account.name || "K").slice(0, 1).toUpperCase();
 
   const handleHeaderDoubleClick = (event: React.MouseEvent<HTMLElement>) => {
     const target = event.target as HTMLElement;
@@ -139,10 +139,8 @@ export function TopHeader({
     >
       <div className="header-left" data-tauri-drag-region>
         <div className="brand-mark" data-tauri-drag-region>
-          <span className="brand-icon" aria-hidden="true">
-            <img src={soniqMarkIcon} width={14} height={14} alt="" />
-          </span>
-          <span className="brand-name">soniq</span>
+          <KodaMark size={26} className="brand-mark-svg" />
+          <span className="brand-name">Koda</span>
         </div>
 
         <div className="history-nav">

@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Soniq",
+  "productName": "Koda",
   "version": "0.1.0",
   "identifier": "com.soniq.app",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Soniq",
+        "title": "Koda — YouTube Music Player",
         "width": 1280,
         "height": 840,
         "minWidth": 1080,

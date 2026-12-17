@@ -1,0 +1,22 @@
+<svg width="1024" height="1024" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="koda-app-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#192030" />
+      <stop offset="100%" stop-color="#0e121b" />
+    </linearGradient>
+    <linearGradient id="koda-app-fg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1dd3f8" />
+      <stop offset="100%" stop-color="#0ea5e9" />
+    </linearGradient>
+    <radialGradient id="koda-app-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#1dd3f8" stop-opacity="0.26" />
+      <stop offset="100%" stop-color="#1dd3f8" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#koda-app-bg)" stroke="#ffffff" stroke-opacity="0.18" stroke-width="1.5" />
+  <circle cx="32" cy="32" r="20" fill="url(#koda-app-glow)" />
+  <rect x="17" y="15" width="6" height="34" rx="3" fill="url(#koda-app-fg)" />
+  <rect x="26" y="19.5" width="6" height="25" rx="3" fill="url(#koda-app-fg)" />
+  <rect x="35" y="24" width="6" height="16" rx="3" fill="url(#koda-app-fg)" />
+  <rect x="44" y="28.5" width="6" height="7" rx="3" fill="#1dd3f8" />
+</svg>

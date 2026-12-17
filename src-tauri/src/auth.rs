@@ -289,7 +289,7 @@ pub async fn open_ytm_login(
     let login_url = Url::parse(raw_url).map_err(|e| format!("URL inválida: {e}"))?;
 
     WebviewWindowBuilder::new(&app, LOGIN_WINDOW_LABEL, WebviewUrl::External(login_url))
-        .title("Iniciar sesión con Google — Soniq")
+        .title("Iniciar sesión con Google — Koda")
         .inner_size(520.0, 720.0)
         .center()
         .decorations(true)

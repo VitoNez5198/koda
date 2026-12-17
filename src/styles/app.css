@@ -148,16 +148,8 @@ input:focus-visible {
   margin-right: 4px;
 }
 
-.brand-icon {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  background: var(--accent);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  box-shadow: 0 4px 14px color-mix(in oklab, var(--accent) 34%, transparent);
+.brand-mark-svg {
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.35));
 }
 
 .brand-name {
@@ -3007,16 +2999,8 @@ input:focus-visible {
   gap: 12px;
 }
 
-.login-brand-square {
-  width: 38px;
-  height: 38px;
-  border-radius: 11px;
-  background: var(--accent);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  box-shadow: 0 6px 18px color-mix(in oklab, var(--accent) 36%, transparent);
+.login-brand-svg {
+  filter: drop-shadow(0 6px 18px color-mix(in oklab, var(--accent) 28%, rgba(0, 0, 0, 0.45)));
 }
 
 .login-brand-name {

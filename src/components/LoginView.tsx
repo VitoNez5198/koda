@@ -17,7 +17,7 @@ import mapOfTheSoul7Img from "../assets/albums/map-of-the-soul-7.jpg";
 import sourImg from "../assets/albums/sour.jpg";
 import thrillerImg from "../assets/albums/thriller.jpg";
 import unVeranoSinTiImg from "../assets/albums/un-verano-sin-ti.jpg";
-import soniqMarkIcon from "../assets/icons/soniq-mark.svg";
+import { KodaMark } from "./KodaMark";
 import {
   handleLiquidPointerLeave,
   handleLiquidPointerMove,
@@ -357,20 +357,18 @@ export function LoginView({
       <main className="login-content">
         <section
           className="login-glass-card"
-          aria-label="Iniciar sesión en Soniq"
+          aria-label="Iniciar sesión en Koda"
           onPointerMove={handleLiquidPointerMove}
           onPointerLeave={handleLiquidPointerLeave}
         >
           <div className="login-brand-row">
-            <div className="login-brand-square" aria-hidden="true">
-              <img src={soniqMarkIcon} width={20} height={20} alt="" />
-            </div>
-            <span className="login-brand-name">Soniq</span>
+            <KodaMark size={40} className="login-brand-svg" />
+            <span className="login-brand-name">Koda</span>
           </div>
 
           <div className="login-copy">
             <h1 className="login-heading">Iniciar sesión</h1>
-            <p className="login-subheading">Accede a tu música</p>
+            <p className="login-subheading">Koda — YouTube Music Player</p>
           </div>
 
           <button
