@@ -1,5 +1,7 @@
 import { Track } from "./mockLibrary";
 
+export type RepeatMode = "off" | "all" | "one";
+
 export interface AppSettings {
   rememberPlayback: boolean;
   rememberPosition: boolean;
@@ -70,7 +72,7 @@ export interface StoredPlaybackSession {
   volume: number;
   isMuted: boolean;
   shuffle: boolean;
-  repeat: boolean;
+  repeat: RepeatMode;
   savedAt: number;
 }
 
@@ -147,6 +149,7 @@ export function loadPlaybackSession(): StoredPlaybackSession | null {
     const safeTime =
       safeDuration > 2 ? Math.min(rawTime, Math.max(0, safeDuration - 1)) : rawTime;
 
+    const rawRepeat = parsed.repeat as unknown;
     return {
       currentTrack: {
         ...parsed.currentTrack,
@@ -165,7 +168,12 @@ export function loadPlaybackSession(): StoredPlaybackSession | null {
       volume: safeVolume,
       isMuted: Boolean(parsed.isMuted),
       shuffle: Boolean(parsed.shuffle),
-      repeat: Boolean(parsed.repeat),
+      repeat:
+        rawRepeat === "one"
+          ? "one"
+          : rawRepeat === "all" || rawRepeat === true
+            ? "all"
+            : "off",
       savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : Date.now(),
     };
   } catch {

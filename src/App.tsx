@@ -43,6 +43,7 @@ import {
 } from "./data/theme";
 import {
   AppSettings,
+  RepeatMode,
   StoredPlaybackSession,
   clearPlaybackSession,
   loadAppSettings,
@@ -428,7 +429,7 @@ export function App() {
   const [volume, setVolume] = useState<number>(() => bootSession?.volume ?? 75);
   const [isMuted, setIsMuted] = useState<boolean>(() => bootSession?.isMuted ?? false);
   const [shuffle, setShuffle] = useState<boolean>(() => bootSession?.shuffle ?? false);
-  const [repeat, setRepeat] = useState<boolean>(() => bootSession?.repeat ?? false);
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>(() => bootSession?.repeat ?? "off");
   const [likedIds, setLikedIds] = useState<string[]>(["nightcall"]);
 
   const [lyricsLines, setLyricsLines] = useState<LyricLine[]>(() =>
@@ -521,7 +522,7 @@ export function App() {
     volume,
     isMuted,
     shuffle,
-    repeat,
+    repeat: repeatMode,
     savedAt: Date.now(),
   });
   playbackSnapshotRef.current = {
@@ -534,7 +535,7 @@ export function App() {
     volume,
     isMuted,
     shuffle,
-    repeat,
+    repeat: repeatMode,
     savedAt: Date.now(),
   };
 
@@ -1401,14 +1402,14 @@ export function App() {
     const currentIdx = resolveQueueIndex(queue, queueIndex, currentTrack.id);
     if (currentIdx === -1) return;
     const nextIdx =
-      currentIdx + 1 < queue.length ? currentIdx + 1 : repeat ? 0 : -1;
+      currentIdx + 1 < queue.length ? currentIdx + 1 : repeatMode === "all" ? 0 : -1;
     if (nextIdx === -1) return;
 
     const nextTrack = queue[nextIdx];
     const afterNextIdx =
       nextIdx + 1 < queue.length
         ? nextIdx + 1
-        : repeat && queue.length > 2
+        : repeatMode === "all" && queue.length > 2
           ? 0
           : -1;
     const afterNextTrack =
@@ -1430,12 +1431,12 @@ export function App() {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [currentTrack.id, currentTrack.videoId, prefetchTrackStream, queue, queueIndex, repeat]);
+  }, [currentTrack.id, currentTrack.videoId, prefetchTrackStream, queue, queueIndex, repeatMode]);
 
   useEffect(() => {
     if (
       queueMode !== "radio" ||
-      repeat ||
+      repeatMode !== "off" ||
       !currentTrack.videoId ||
       queue.length === 0
     ) {
@@ -1479,7 +1480,7 @@ export function App() {
         return [...prev, nextSim];
       });
     });
-  }, [currentTrack, fetchNextSimilarTrack, queue, queueIndex, queueMode, repeat]);
+  }, [currentTrack, fetchNextSimilarTrack, queue, queueIndex, queueMode, repeatMode]);
 
   useEffect(() => {
     if (!isPlaying || !currentTrack.videoId) return;
@@ -1560,6 +1561,20 @@ export function App() {
     unshuffledQueueRef.current = null;
   }, [currentTrack.id, queue, queueIndex, shuffle]);
 
+  const handleToggleRepeat = useCallback(() => {
+    setRepeatMode((prev) => {
+      const next: RepeatMode = prev === "off" ? "all" : prev === "all" ? "one" : "off";
+      if (next === "one") {
+        showToast("Repitiendo esta canción");
+      } else if (next === "all") {
+        showToast("Repitiendo lista");
+      } else {
+        showToast("Repetición desactivada");
+      }
+      return next;
+    });
+  }, [showToast]);
+
   const handleNext = useCallback(() => {
     if (queue.length === 0) return;
     const currentIdx = resolveQueueIndex(queue, queueIndex, currentTrack.id);
@@ -1567,7 +1582,7 @@ export function App() {
 
     if (currentIdx + 1 < queue.length) {
       nextIdx = currentIdx + 1;
-    } else if (repeat) {
+    } else if (repeatMode !== "off") {
       nextIdx = 0;
     } else {
       const audio = getActiveAudio();
@@ -1620,7 +1635,7 @@ export function App() {
     getActiveAudio,
     queue,
     queueIndex,
-    repeat,
+    repeatMode,
     startTrackPlayback,
   ]);
 
@@ -1639,7 +1654,7 @@ export function App() {
     if (currentIdx > 0) {
       const prevIdx = currentIdx - 1;
       void startTrackPlayback(queue[prevIdx], { queueIndex: prevIdx });
-    } else if (repeat && queue.length > 1) {
+    } else if (repeatMode !== "off" && queue.length > 1) {
       const prevIdx = queue.length - 1;
       void startTrackPlayback(queue[prevIdx], { queueIndex: prevIdx });
     } else {
@@ -1656,7 +1671,7 @@ export function App() {
     getActiveAudio,
     queue,
     queueIndex,
-    repeat,
+    repeatMode,
     startTrackPlayback,
   ]);
 
@@ -1708,7 +1723,7 @@ export function App() {
     queue,
     queueIndex,
     queueMode,
-    repeat,
+    repeatMode,
     shuffle,
     volume,
   ]);
@@ -1854,7 +1869,7 @@ export function App() {
     const timer = window.setInterval(() => {
       setCurrentTimeSec((prev) => {
         if (prev + 1 >= currentTrack.durationSec) {
-          if (repeat) return 0;
+          if (repeatMode === "one" || (repeatMode === "all" && queue.length <= 1)) return 0;
           handleNext();
           return 0;
         }
@@ -1862,7 +1877,7 @@ export function App() {
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [currentTrack.durationSec, currentTrack.videoId, handleNext, isPlaying, repeat]);
+  }, [currentTrack.durationSec, currentTrack.videoId, handleNext, isPlaying, queue.length, repeatMode]);
 
   const showLoginScreen = authChecked && !account.connected;
   const showPlayer = authChecked && account.connected;
@@ -3153,8 +3168,12 @@ export function App() {
       onEnded={() => {
         if (activeSlotRef.current !== slot) return;
         const activeAudio = getAudioBySlot(slot);
-        if (repeat && queue.length <= 1 && activeAudio) {
+        if (
+          (repeatMode === "one" || (repeatMode === "all" && queue.length <= 1)) &&
+          activeAudio
+        ) {
           activeAudio.currentTime = 0;
+          setCurrentTimeSec(0);
           void activeAudio.play();
           return;
         }
@@ -3518,7 +3537,7 @@ export function App() {
         volume={volume}
         isMuted={isMuted}
         shuffle={shuffle}
-        repeat={repeat}
+        repeatMode={repeatMode}
         isLiked={likedIds.includes(currentTrack.id)}
         expandedPlayerOpen={expandedPlayerOpen}
         onTogglePlay={handleTogglePlay}
@@ -3531,7 +3550,7 @@ export function App() {
         }}
         onToggleMute={() => setIsMuted((prev) => !prev)}
         onToggleShuffle={handleToggleShuffle}
-        onToggleRepeat={() => setRepeat((prev) => !prev)}
+        onToggleRepeat={handleToggleRepeat}
         onToggleLike={() => handleToggleLike(currentTrack)}
         onToggleExpandedPlayer={() => {
           if (expandedPlayerOpen) {

@@ -1377,6 +1377,66 @@ pub async fn get_ytm_home(app: AppHandle) -> Result<YtmHomeResult, String> {
     })
 }
 
+fn extract_playlist_tracks_continuation(val: &Value) -> Option<String> {
+    for key in [
+        "musicPlaylistShelfRenderer",
+        "musicPlaylistShelfContinuation",
+        "musicShelfContinuation",
+        "appendContinuationItemsAction",
+        "musicShelfRenderer",
+    ] {
+        let mut containers = Vec::new();
+        collect_keyed_objects(val, key, &mut containers);
+        for container in containers {
+            if key == "appendContinuationItemsAction" && container.get("continuationItems").is_none()
+            {
+                continue;
+            }
+            if let Some(tok) = extract_continuation_token(container) {
+                return Some(tok);
+            }
+        }
+    }
+    None
+}
+
+fn extract_playlist_continuation_items<'a>(val: &'a Value) -> Vec<&'a Value> {
+    let mut items = Vec::new();
+    for (container_key, list_key) in [
+        ("musicPlaylistShelfContinuation", "contents"),
+        ("musicShelfContinuation", "contents"),
+        ("appendContinuationItemsAction", "continuationItems"),
+    ] {
+        let mut sections = Vec::new();
+        collect_keyed_objects(val, container_key, &mut sections);
+        for section in sections {
+            if let Some(entries) = section.get(list_key).and_then(|c| c.as_array()) {
+                for entry in entries {
+                    if let Some(item) = entry.get("musicResponsiveListItemRenderer") {
+                        items.push(item);
+                    }
+                }
+            }
+        }
+    }
+
+    if items.is_empty() {
+        let mut playlists = Vec::new();
+        collect_keyed_objects(val, "musicPlaylistShelfRenderer", &mut playlists);
+        for shelf in playlists {
+            if let Some(entries) = shelf.get("contents").and_then(|c| c.as_array()) {
+                for entry in entries {
+                    if let Some(item) = entry.get("musicResponsiveListItemRenderer") {
+                        items.push(item);
+                    }
+                }
+            }
+        }
+    }
+
+    items
+}
+
 #[tauri::command]
 pub async fn get_ytm_playlist_tracks(
     app: AppHandle,
@@ -1384,6 +1444,11 @@ pub async fn get_ytm_playlist_tracks(
 ) -> Result<YtmPlaylistDetail, String> {
     let normalized = normalize_browse_id(&browse_id);
     let json_val = innertube_post(&app, "browse", json!({ "browseId": normalized })).await?;
+    let visitor_data = json_val
+        .pointer("/responseContext/visitorData")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty());
 
     let mut headers = Vec::new();
     collect_keyed_objects(&json_val, "musicResponsiveHeaderRenderer", &mut headers);
@@ -1530,6 +1595,50 @@ pub async fn get_ytm_playlist_tracks(
             if seen_vids.insert(track.video_id.clone()) {
                 tracks.push(track);
             }
+        }
+    }
+
+    if !normalized.starts_with("UC") {
+        let mut seen_tokens = HashSet::new();
+        let mut next_token = extract_playlist_tracks_continuation(&json_val);
+
+        for _ in 0..15 {
+            let Some(token) = next_token.take() else {
+                break;
+            };
+            if !seen_tokens.insert(token.clone()) {
+                break;
+            }
+
+            let Ok(page) = innertube_post_with_visitor(
+                &app,
+                "browse",
+                json!({ "continuation": token }),
+                visitor_data.as_deref(),
+            )
+            .await
+            else {
+                break;
+            };
+
+            let mut added = 0usize;
+            for item in extract_playlist_continuation_items(&page) {
+                if let Some(mut track) = parse_list_item_track(item, &title) {
+                    if track.thumbnail_url.is_none() {
+                        track.thumbnail_url = thumbnail_url.clone();
+                    }
+                    enrich_collection_track(&mut track);
+                    if seen_vids.insert(track.video_id.clone()) {
+                        tracks.push(track);
+                        added += 1;
+                    }
+                }
+            }
+
+            if added == 0 {
+                break;
+            }
+            next_token = extract_playlist_tracks_continuation(&page);
         }
     }
 
@@ -6293,5 +6402,51 @@ mod tests {
         assert_eq!(parsed_songs.songs.len(), 1);
         assert_eq!(parsed_songs.songs[0].video_id, "vid_song_99");
         assert_eq!(parsed_songs.continuation_token.as_deref(), Some("CONT_CMD_3"));
+    }
+
+    #[test]
+    fn playlist_continuation_ignores_section_suggestions() {
+        let playlist_with_suggestions = json!({
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "secondaryContents": {
+                        "sectionListRenderer": {
+                            "contents": [
+                                {
+                                    "musicPlaylistShelfRenderer": {
+                                        "contents": [
+                                            {
+                                                "continuationItemRenderer": {
+                                                    "continuationEndpoint": {
+                                                        "continuationCommand": { "token": "PL_TRACKS_PAGE_2" }
+                                                    }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                }
+                            ],
+                            "continuations": [
+                                { "nextContinuationData": { "continuation": "SUGGESTED_SECTION_BAD" } }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+
+        assert_eq!(
+            extract_playlist_tracks_continuation(&playlist_with_suggestions).as_deref(),
+            Some("PL_TRACKS_PAGE_2")
+        );
+
+        let section_only = json!({
+            "sectionListRenderer": {
+                "continuations": [
+                    { "nextContinuationData": { "continuation": "SUGGESTED_SECTION_BAD" } }
+                ]
+            }
+        });
+        assert_eq!(extract_playlist_tracks_continuation(&section_only), None);
     }
 }

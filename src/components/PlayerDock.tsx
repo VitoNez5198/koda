@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RepeatMode } from "../data/appSettings";
 import { Track, formatTime } from "../data/mockLibrary";
 import {
   handleLiquidPointerLeave,
@@ -16,7 +17,7 @@ interface PlayerDockProps {
   volume: number;
   isMuted: boolean;
   shuffle: boolean;
-  repeat: boolean;
+  repeatMode: RepeatMode;
   isLiked: boolean;
   expandedPlayerOpen: boolean;
   onTogglePlay: () => void;
@@ -42,7 +43,7 @@ export function PlayerDock({
   volume,
   isMuted,
   shuffle,
-  repeat,
+  repeatMode,
   isLiked,
   expandedPlayerOpen,
   onTogglePlay,
@@ -258,13 +259,26 @@ export function PlayerDock({
 
           <button
             type="button"
-            className={`dock-icon-btn ${repeat ? "dock-icon-btn--active" : ""}`}
-            aria-label="Repetir"
-            aria-pressed={repeat}
+            className={`dock-icon-btn ${repeatMode !== "off" ? "dock-icon-btn--active" : ""}`}
+            aria-label={
+              repeatMode === "one"
+                ? "Repitiendo esta canción"
+                : repeatMode === "all"
+                  ? "Repitiendo lista"
+                  : "Repetir desactivado"
+            }
+            title={
+              repeatMode === "one"
+                ? "Repitiendo esta canción"
+                : repeatMode === "all"
+                  ? "Repitiendo lista"
+                  : "Repetir"
+            }
+            aria-pressed={repeatMode !== "off"}
             onClick={onToggleRepeat}
           >
             <span className="material-symbol" style={{ fontSize: 18 }}>
-              repeat
+              {repeatMode === "one" ? "repeat_one" : "repeat"}
             </span>
           </button>
         </div>
