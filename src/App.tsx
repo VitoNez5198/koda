@@ -461,7 +461,7 @@ export function App() {
     useState<PlaylistContextMenuState | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  const [appVersion, setAppVersion] = useState<string>("0.3.0");
+  const [appVersion, setAppVersion] = useState<string>("0.3.1");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
   const [updatingApp, setUpdatingApp] = useState<boolean>(false);
