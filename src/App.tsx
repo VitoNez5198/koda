@@ -112,6 +112,31 @@ function formatErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+const NETWORK_ERROR_FRAGMENTS = [
+  "getaddrinfo",
+  "failed to resolve",
+  "dns error",
+  "error conectando",
+  "transporterror",
+  "timed out",
+  "connection refused",
+  "connection reset",
+  "no such host",
+  "failed to fetch",
+  "network",
+  "err_internet_disconnected",
+  "err_name_not_resolved",
+];
+
+function isNetworkError(err: unknown): boolean {
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    return true;
+  }
+  const msg = formatErrorMessage(err, "").toLowerCase();
+  if (!msg) return false;
+  return NETWORK_ERROR_FRAGMENTS.some((fragment) => msg.includes(fragment));
+}
+
 interface SessionStatusDto {
   status: "valid" | "refreshed" | "needs_login" | "offline" | "guest";
   account: YtmAccount;
@@ -343,6 +368,7 @@ export function App() {
   );
   const [initialSynced, setInitialSynced] = useState<boolean>(() => !isTauriRuntime());
   const [sessionNeedsLogin, setSessionNeedsLogin] = useState<boolean>(false);
+  const [checkingConnection, setCheckingConnection] = useState<boolean>(false);
 
   const [savedLibraryItems, setSavedLibraryItems] = useState<PlaylistItem[]>(() =>
     loadSavedLibraryItems(),
@@ -531,6 +557,11 @@ export function App() {
   const syncRetryCountRef = useRef<number>(0);
   const pendingOfflineSyncRef = useRef<boolean>(false);
   const wasOfflineRef = useRef<boolean>(isOffline);
+  const isOfflineRef = useRef<boolean>(isOffline);
+  isOfflineRef.current = isOffline;
+  const initialSyncedRef = useRef<boolean>(initialSynced);
+  initialSyncedRef.current = initialSynced;
+  const checkingConnRef = useRef<boolean>(false);
   const playbackSnapshotRef = useRef<StoredPlaybackSession>({
     currentTrack,
     queue,
@@ -907,7 +938,7 @@ export function App() {
         wasOfflineRef.current = true;
         setIsOffline(true);
         scheduleRetry();
-        if (notifySuccess) {
+        if (notifySuccess && !isNetworkError(err)) {
           showToast(
             typeof err === "string"
               ? err
@@ -919,6 +950,62 @@ export function App() {
       }
     },
     [showToast, updateTrackMeta],
+  );
+
+  const enterOfflineMode = useCallback(() => {
+    for (const audio of [audioARef.current, audioBRef.current]) {
+      if (audio && !audio.paused) {
+        audio.pause();
+      }
+    }
+    setIsPlaying(false);
+    setAudioLoading(false);
+    wasOfflineRef.current = true;
+    pendingOfflineSyncRef.current = true;
+    setIsOffline(true);
+  }, []);
+
+  const checkAndRecoverConnection = useCallback(
+    async (manual = false) => {
+      if (checkingConnRef.current) return;
+      checkingConnRef.current = true;
+      if (manual) {
+        setCheckingConnection(true);
+      }
+      try {
+        const online = isTauriRuntime()
+          ? await invoke<boolean>("check_network_online").catch(() => false)
+          : typeof navigator === "undefined" || navigator.onLine;
+
+        if (!online) {
+          enterOfflineMode();
+          return;
+        }
+
+        if (
+          isOfflineRef.current ||
+          wasOfflineRef.current ||
+          !initialSyncedRef.current ||
+          pendingOfflineSyncRef.current ||
+          manual
+        ) {
+          if (!initialSyncedRef.current || pendingOfflineSyncRef.current) {
+            syncRetryCountRef.current = 0;
+            await syncAccountData(false);
+          } else {
+            wasOfflineRef.current = false;
+            setIsOffline(false);
+            showToast("Conexión restablecida");
+          }
+        }
+      } finally {
+        checkingConnRef.current = false;
+        if (manual) {
+          setCheckingConnection(false);
+        }
+      }
+    },
+    [enterOfflineMode, showToast, syncAccountData],
   );
 
   const stopAllAudio = useCallback(() => {
@@ -1030,16 +1117,10 @@ export function App() {
 
   useEffect(() => {
     const handleOnline = () => {
-      setIsOffline(false);
-      if (accountConnectedRef.current && (pendingOfflineSyncRef.current || wasOfflineRef.current)) {
-        syncRetryCountRef.current = 0;
-        void syncAccountData(false);
-      }
+      void checkAndRecoverConnection(false);
     };
     const handleOffline = () => {
-      setIsOffline(true);
-      wasOfflineRef.current = true;
-      pendingOfflineSyncRef.current = true;
+      enterOfflineMode();
     };
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
@@ -1051,7 +1132,16 @@ export function App() {
         syncRetryTimerRef.current = null;
       }
     };
-  }, [syncAccountData]);
+  }, [checkAndRecoverConnection, enterOfflineMode]);
+
+  useEffect(() => {
+    if (!account.connected || !isTauriRuntime()) return;
+    const intervalMs = isOffline ? 4000 : 10000;
+    const timer = window.setInterval(() => {
+      void checkAndRecoverConnection(false);
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [account.connected, checkAndRecoverConnection, isOffline]);
 
   useEffect(() => {
     searchSessionIdRef.current += 1;
@@ -1084,6 +1174,10 @@ export function App() {
         })
         .catch((err) => {
           if (!cancelled && searchSessionIdRef.current === sessionId) {
+            if (isNetworkError(err)) {
+              enterOfflineMode();
+              return;
+            }
             setSearchError(
               typeof err === "string"
                 ? err
@@ -1401,6 +1495,10 @@ export function App() {
       } catch (err) {
         if (playRequestIdRef.current !== reqId) return;
         setIsPlaying(false);
+        if (isNetworkError(err)) {
+          enterOfflineMode();
+          return;
+        }
         showToast(
           typeof err === "string"
             ? err
@@ -1412,7 +1510,7 @@ export function App() {
         }
       }
     },
-    [getActiveAudio, getAudioBySlot, isMuted, recordTrackPlay, showToast, updateTrackMeta, volume],
+    [enterOfflineMode, getActiveAudio, getAudioBySlot, isMuted, recordTrackPlay, showToast, updateTrackMeta, volume],
   );
 
   const fetchNextSimilarTrack = useCallback(
@@ -2019,7 +2117,7 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!showPlayer) return;
+      if (!showPlayer || !initialSynced || isOffline || sessionNeedsLogin) return;
 
       const target = e.target as HTMLElement | null;
       const isInput =
@@ -2040,7 +2138,7 @@ export function App() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleTogglePlay, showPlayer]);
+  }, [handleTogglePlay, initialSynced, isOffline, sessionNeedsLogin, showPlayer]);
 
   const handleLoginGoogle = async (forceChooseAccount: boolean) => {
     setAuthError(null);
@@ -2217,6 +2315,10 @@ export function App() {
             : curr,
         );
       } catch (err) {
+        if (isNetworkError(err)) {
+          enterOfflineMode();
+          return;
+        }
         setArtistError(
           formatErrorMessage(err, "No se pudo cargar la página del artista"),
         );
@@ -2350,6 +2452,10 @@ export function App() {
         tracks.slice(0, 4).forEach((t) => void prefetchTrackStream(t, false));
       }
     } catch (err) {
+      if (isNetworkError(err)) {
+        enterOfflineMode();
+        return;
+      }
       showToast(
         typeof err === "string" ? err : "No se pudieron cargar las canciones",
       );
@@ -3458,18 +3564,19 @@ export function App() {
                     ? "offline"
                     : "connecting"
               }
-              retrying={syncingLibrary}
-              onRetry={() => void syncAccountData(false)}
+              retrying={syncingLibrary || checkingConnection}
+              onRetry={() => void checkAndRecoverConnection(true)}
               onReconnectGoogle={() => void handleLoginGoogle(false)}
             />
           ) : (
             <>
               {(isOffline || sessionNeedsLogin) && (
                 <ConnectionOverlay
-                  variant="banner"
+                  variant="fullscreen"
+                  asOverlay
                   mode={sessionNeedsLogin ? "needs_login" : "offline"}
-                  retrying={syncingLibrary}
-                  onRetry={() => void syncAccountData(false)}
+                  retrying={syncingLibrary || checkingConnection}
+                  onRetry={() => void checkAndRecoverConnection(true)}
                   onReconnectGoogle={() => void handleLoginGoogle(false)}
                 />
               )}

@@ -5324,6 +5324,17 @@ input:focus-visible {
   padding: 24px;
 }
 
+.connection-stage--overlay {
+  position: fixed;
+  top: 56px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 75;
+  background: rgba(11, 14, 22, 0.78);
+  backdrop-filter: blur(22px);
+}
+
 .connection-card {
   width: min(400px, 100%);
   padding: 36px 30px 32px;

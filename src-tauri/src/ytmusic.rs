@@ -1771,6 +1771,21 @@ pub async fn set_ytm_like_status(
     Ok(())
 }
 
+#[tauri::command]
+pub async fn check_network_online() -> bool {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+    else {
+        return false;
+    };
+    client
+        .get("https://music.youtube.com/generate_204")
+        .send()
+        .await
+        .is_ok()
+}
+
 fn parse_top_result(card: &Value) -> Option<YtmTopResult> {
     let title = card.get("title").and_then(extract_runs_text)?;
     let subtitle = card

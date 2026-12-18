@@ -9,6 +9,7 @@ export type ConnectionMode = "connecting" | "offline" | "needs_login";
 interface ConnectionOverlayProps {
   mode: ConnectionMode;
   variant: "fullscreen" | "banner";
+  asOverlay?: boolean;
   retrying: boolean;
   onRetry: () => void;
   onReconnectGoogle: () => void;
@@ -17,6 +18,7 @@ interface ConnectionOverlayProps {
 export function ConnectionOverlay({
   mode,
   variant,
+  asOverlay = false,
   retrying,
   onRetry,
   onReconnectGoogle,
@@ -78,7 +80,11 @@ export function ConnectionOverlay({
         : "Vuelve a iniciar sesión para cargar tu biblioteca.";
 
   return (
-    <div className="connection-stage" role="status" aria-live="polite">
+    <div
+      className={`connection-stage ${asOverlay ? "connection-stage--overlay" : ""}`}
+      role="status"
+      aria-live="polite"
+    >
       <div
         className="glass-pane connection-card"
         onPointerMove={handleLiquidPointerMove}
