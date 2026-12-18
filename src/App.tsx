@@ -6,6 +6,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check, Update } from "@tauri-apps/plugin-updater";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArtistView } from "./components/ArtistView";
+import { ConnectionOverlay } from "./components/ConnectionOverlay";
 import { ExpandedPlayerView } from "./components/ExpandedPlayerView";
 import { FullscreenLyrics } from "./components/FullscreenLyrics";
 import { HomeView } from "./components/HomeView";
@@ -337,6 +338,11 @@ export function App() {
   const [authChecked, setAuthChecked] = useState<boolean>(() => !isTauriRuntime());
   const [loginPending, setLoginPending] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? !navigator.onLine : false,
+  );
+  const [initialSynced, setInitialSynced] = useState<boolean>(() => !isTauriRuntime());
+  const [sessionNeedsLogin, setSessionNeedsLogin] = useState<boolean>(false);
 
   const [savedLibraryItems, setSavedLibraryItems] = useState<PlaylistItem[]>(() =>
     loadSavedLibraryItems(),
@@ -524,6 +530,7 @@ export function App() {
   const syncRetryTimerRef = useRef<number | null>(null);
   const syncRetryCountRef = useRef<number>(0);
   const pendingOfflineSyncRef = useRef<boolean>(false);
+  const wasOfflineRef = useRef<boolean>(isOffline);
   const playbackSnapshotRef = useRef<StoredPlaybackSession>({
     currentTrack,
     queue,
@@ -736,16 +743,16 @@ export function App() {
       }
 
       const scheduleRetry = () => {
-        const delays = [4000, 10000, 20000];
+        const delays = [4000, 8000, 12000];
         const attempt = syncRetryCountRef.current;
-        if (attempt >= delays.length) return;
+        const delayMs = attempt < delays.length ? delays[attempt] : 15000;
         syncRetryCountRef.current = attempt + 1;
         syncRetryTimerRef.current = window.setTimeout(() => {
           syncRetryTimerRef.current = null;
           if (accountConnectedRef.current) {
             void syncAccountData(false);
           }
-        }, delays[attempt]);
+        }, delayMs);
       };
 
       setSyncingLibrary(true);
@@ -755,10 +762,16 @@ export function App() {
           if (sessionCheck.status === "guest") {
             pendingOfflineSyncRef.current = false;
             syncRetryCountRef.current = 0;
+            setIsOffline(false);
+            setSessionNeedsLogin(false);
+            setInitialSynced(true);
             return;
           }
           if (sessionCheck.status === "offline") {
             pendingOfflineSyncRef.current = true;
+            wasOfflineRef.current = true;
+            setIsOffline(true);
+            setSessionNeedsLogin(false);
             if (notifySuccess) {
               showToast("Sin conexión con YouTube Music. Reintentando…");
             }
@@ -768,19 +781,27 @@ export function App() {
           if (sessionCheck.status === "needs_login") {
             pendingOfflineSyncRef.current = false;
             syncRetryCountRef.current = 0;
+            setIsOffline(false);
+            setSessionNeedsLogin(true);
             showToast(
               "Tu sesión de Google expiró. Reconecta tu cuenta desde tu perfil.",
             );
             return;
           }
+          setSessionNeedsLogin(false);
           if (sessionCheck.account.connected) {
             setAccount(sessionCheck.account);
           }
         }
 
         const [libRes, homeRes] = await Promise.all([getYtmLibrary(), getYtmHome()]);
+        const recoveredFromOffline = wasOfflineRef.current;
+        wasOfflineRef.current = false;
         pendingOfflineSyncRef.current = false;
         syncRetryCountRef.current = 0;
+        setIsOffline(false);
+        setSessionNeedsLogin(false);
+        setInitialSynced(true);
 
         let remoteItems: PlaylistItem[] = [];
         if (libRes.connected) {
@@ -878,9 +899,13 @@ export function App() {
 
         if (notifySuccess) {
           showToast("Biblioteca de YouTube Music sincronizada");
+        } else if (recoveredFromOffline) {
+          showToast("Conexión restablecida");
         }
       } catch (err) {
         pendingOfflineSyncRef.current = true;
+        wasOfflineRef.current = true;
+        setIsOffline(true);
         scheduleRetry();
         if (notifySuccess) {
           showToast(
@@ -988,6 +1013,8 @@ export function App() {
           setLyricsLines([]);
           setLikedIds([]);
           setYtmTracksByBrowseId({});
+          setInitialSynced(false);
+          setSessionNeedsLogin(false);
         }
       })
         .then((fn) => {
@@ -1003,14 +1030,22 @@ export function App() {
 
   useEffect(() => {
     const handleOnline = () => {
-      if (accountConnectedRef.current && pendingOfflineSyncRef.current) {
+      setIsOffline(false);
+      if (accountConnectedRef.current && (pendingOfflineSyncRef.current || wasOfflineRef.current)) {
         syncRetryCountRef.current = 0;
         void syncAccountData(false);
       }
     };
+    const handleOffline = () => {
+      setIsOffline(true);
+      wasOfflineRef.current = true;
+      pendingOfflineSyncRef.current = true;
+    };
     window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
     return () => {
       window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
       if (syncRetryTimerRef.current) {
         window.clearTimeout(syncRetryTimerRef.current);
         syncRetryTimerRef.current = null;
@@ -2051,6 +2086,8 @@ export function App() {
     setLyricsLines([]);
     setLikedIds([]);
     setYtmTracksByBrowseId({});
+    setInitialSynced(false);
+    setSessionNeedsLogin(false);
 
     if (!isTauriRuntime() || !account.connected) {
       setAccount(GUEST_ACCOUNT);
@@ -3411,6 +3448,32 @@ export function App() {
             onCheckUpdates={() => void handleCheckUpdates(false)}
           />
 
+          {!initialSynced ? (
+            <ConnectionOverlay
+              variant="fullscreen"
+              mode={
+                sessionNeedsLogin
+                  ? "needs_login"
+                  : isOffline
+                    ? "offline"
+                    : "connecting"
+              }
+              retrying={syncingLibrary}
+              onRetry={() => void syncAccountData(false)}
+              onReconnectGoogle={() => void handleLoginGoogle(false)}
+            />
+          ) : (
+            <>
+              {(isOffline || sessionNeedsLogin) && (
+                <ConnectionOverlay
+                  variant="banner"
+                  mode={sessionNeedsLogin ? "needs_login" : "offline"}
+                  retrying={syncingLibrary}
+                  onRetry={() => void syncAccountData(false)}
+                  onReconnectGoogle={() => void handleLoginGoogle(false)}
+                />
+              )}
+
       <div
         className={`workspace-grid ${
           libraryCollapsed ? "workspace-grid--library-collapsed" : ""
@@ -3865,6 +3928,8 @@ export function App() {
           />
         );
       })()}
+            </>
+          )}
         </>
       )}
 
