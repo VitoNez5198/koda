@@ -5,8 +5,9 @@ import {
   handleLiquidPointerLeave,
   handleLiquidPointerMove,
 } from "../utils/liquidSpecular";
+import { MiniPlayerSettingsSection } from "./MiniPlayerSettingsSection";
 
-type SettingsSection = "appearance" | "playback" | "system";
+type SettingsSection = "appearance" | "playback" | "mini-player" | "system";
 
 interface SettingsModalProps {
   theme: ThemeSettings;
@@ -25,6 +26,7 @@ interface SettingsModalProps {
 const SECTIONS: { id: SettingsSection; label: string; icon: string }[] = [
   { id: "appearance", label: "Apariencia", icon: "palette" },
   { id: "playback", label: "Reproducción", icon: "tune" },
+  { id: "mini-player", label: "Mini reproductor", icon: "picture_in_picture_alt" },
   { id: "system", label: "Sistema", icon: "desktop_windows" },
 ];
 
@@ -266,6 +268,14 @@ export function SettingsModal({
                   }
                 />
               </div>
+            )}
+
+            {section === "mini-player" && (
+              <MiniPlayerSettingsSection
+                settings={settings}
+                theme={theme}
+                onUpdateSettings={onUpdateSettings}
+              />
             )}
 
             {section === "system" && (

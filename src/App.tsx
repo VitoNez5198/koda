@@ -76,6 +76,27 @@ import {
   searchYtmMore,
   setYtmLikeStatus,
 } from "./services/ytmusic";
+import {
+  MiniPlayerQueuePayload,
+  MiniPlayerSnapshot,
+  syncDesktopSettings,
+} from "./services/desktopBridge";
+import { DesktopMediaHandlers, useDesktopBridge } from "./hooks/useDesktopBridge";
+import {
+  PlayHistoryEntry,
+  formatErrorMessage,
+  isNetworkError,
+  loadPlayHistory,
+  loadSavedLibraryItems,
+  mergeLibraryPlaylists,
+  mergeUniqueByKey,
+  normalizeTitleKey,
+  resolveQueueIndex,
+  saveLibraryItems,
+  savePlayHistory,
+  shuffleTracksKeepingCurrent,
+} from "./utils/appHelpers";
+import { isTauriRuntime } from "./utils/tauriRuntime";
 
 const GUEST_ACCOUNT: YtmAccount = {
   connected: false,
@@ -83,59 +104,6 @@ const GUEST_ACCOUNT: YtmAccount = {
   email: "",
   avatarUrl: null,
 };
-
-function isTauriRuntime(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
-function mergeUniqueByKey<T>(
-  prev: T[],
-  next: T[],
-  getKey: (item: T) => string,
-): { items: T[]; added: number } {
-  const seen = new Set(prev.map(getKey).filter(Boolean));
-  const merged = [...prev];
-  let added = 0;
-  for (const item of next) {
-    const key = getKey(item);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    merged.push(item);
-    added += 1;
-  }
-  return { items: merged, added };
-}
-
-function formatErrorMessage(err: unknown, fallback: string): string {
-  if (typeof err === "string" && err.trim()) return err;
-  if (err instanceof Error && err.message.trim()) return err.message;
-  return fallback;
-}
-
-const NETWORK_ERROR_FRAGMENTS = [
-  "getaddrinfo",
-  "failed to resolve",
-  "dns error",
-  "error conectando",
-  "transporterror",
-  "timed out",
-  "connection refused",
-  "connection reset",
-  "no such host",
-  "failed to fetch",
-  "network",
-  "err_internet_disconnected",
-  "err_name_not_resolved",
-];
-
-function isNetworkError(err: unknown): boolean {
-  if (typeof navigator !== "undefined" && !navigator.onLine) {
-    return true;
-  }
-  const msg = formatErrorMessage(err, "").toLowerCase();
-  if (!msg) return false;
-  return NETWORK_ERROR_FRAGMENTS.some((fragment) => msg.includes(fragment));
-}
 
 interface SessionStatusDto {
   status: "valid" | "refreshed" | "needs_login" | "offline" | "guest";
@@ -156,46 +124,6 @@ interface PlaylistContextMenuState {
   y: number;
   sortOnly?: boolean;
   source?: "sidebar" | "card";
-}
-
-const SAVED_LIBRARY_KEY = "soniq.savedLibraryItems";
-
-function loadSavedLibraryItems(): PlaylistItem[] {
-  try {
-    const raw = localStorage.getItem(SAVED_LIBRARY_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is PlaylistItem => Boolean(item?.id && item?.title),
-    );
-  } catch {
-    return [];
-  }
-}
-
-function saveLibraryItems(items: PlaylistItem[]) {
-  try {
-    localStorage.setItem(SAVED_LIBRARY_KEY, JSON.stringify(items));
-  } catch {
-    // Almacenamiento local lleno o no disponible
-  }
-}
-
-function mergeLibraryPlaylists(
-  primary: PlaylistItem[],
-  saved: PlaylistItem[],
-  localOnes: PlaylistItem[],
-): PlaylistItem[] {
-  const seen = new Set<string>();
-  const out: PlaylistItem[] = [];
-  for (const item of [...primary, ...saved, ...localOnes]) {
-    const key = item.browseId || item.id;
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    out.push(item);
-  }
-  return out;
 }
 
 const VALID_LIBRARY_SORTS: LibrarySort[] = [
@@ -263,37 +191,6 @@ function buildNavKey(state: {
   return "home";
 }
 
-interface PlayHistoryEntry {
-  track: Track;
-  plays: number;
-  lastPlayedAt: number;
-}
-
-const PLAY_HISTORY_KEY = "soniq.playHistory";
-
-function loadPlayHistory(): PlayHistoryEntry[] {
-  try {
-    const raw = localStorage.getItem(PLAY_HISTORY_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (entry): entry is PlayHistoryEntry =>
-        Boolean(entry?.track?.id) && typeof entry.plays === "number",
-    );
-  } catch {
-    return [];
-  }
-}
-
-function savePlayHistory(entries: PlayHistoryEntry[]) {
-  try {
-    localStorage.setItem(PLAY_HISTORY_KEY, JSON.stringify(entries.slice(0, 120)));
-  } catch {
-    // Almacenamiento lleno o no disponible
-  }
-}
-
 type QueueMode = "collection" | "radio";
 
 interface StartPlaybackOptions {
@@ -303,44 +200,6 @@ interface StartPlaybackOptions {
   mode?: QueueMode;
   openExpanded?: boolean;
   initialSeekSec?: number;
-}
-
-function normalizeTitleKey(title: string): string {
-  return title
-    .replace(/\([^)]*\)/g, " ")
-    .replace(/\[[^\]]*\]/g, " ")
-    .replace(/\s+[-|]\s+(video|audio|lyric|letra|oficial|official|visualizer|live|en vivo|clip|hd|4k).*$/i, "")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
-
-function resolveQueueIndex(list: Track[], storedIdx: number, trackId: string): number {
-  if (list.length === 0) return -1;
-  if (storedIdx >= 0 && storedIdx < list.length && list[storedIdx]?.id === trackId) {
-    return storedIdx;
-  }
-  const found = list.findIndex((t) => t.id === trackId);
-  return found >= 0 ? found : 0;
-}
-
-function shuffleTracksKeepingCurrent(
-  list: Track[],
-  currentIdx: number,
-): { tracks: Track[]; nextIndex: number } {
-  if (list.length <= 1) {
-    return { tracks: [...list], nextIndex: 0 };
-  }
-  const safeIdx = currentIdx >= 0 && currentIdx < list.length ? currentIdx : 0;
-  const current = list[safeIdx];
-  const rest = list.filter((_, i) => i !== safeIdx);
-  for (let i = rest.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [rest[i], rest[j]] = [rest[j], rest[i]];
-  }
-  return { tracks: [current, ...rest], nextIndex: 0 };
 }
 
 export function App() {
@@ -2054,50 +1913,6 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!isTauriRuntime()) return;
-
-    void invoke("sync_desktop_settings", {
-      minimizeToTray: appSettingsRef.current.minimizeToTray,
-      startWithWindows: appSettingsRef.current.startWithWindows,
-      startMinimized: appSettingsRef.current.startMinimized,
-      updateAutostart: false,
-    }).catch(() => {});
-
-    let unlisten: (() => void) | undefined;
-    listen<string>("koda-media-control", (event) => {
-      if (!accountConnectedRef.current) return;
-      switch (event.payload) {
-        case "toggle":
-          mediaHandlersRef.current.togglePlay();
-          break;
-        case "prev":
-          mediaHandlersRef.current.prev();
-          break;
-        case "next":
-          mediaHandlersRef.current.next();
-          break;
-      }
-    })
-      .then((fn) => {
-        unlisten = fn;
-      })
-      .catch(() => {});
-
-    return () => {
-      if (unlisten) unlisten();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    void invoke("sync_native_playback_state", {
-      isPlaying: account.connected && isPlaying,
-      title: account.connected ? currentTrack.title : "",
-      artist: account.connected ? currentTrack.artist : "",
-    }).catch(() => {});
-  }, [account.connected, isPlaying, currentTrack.title, currentTrack.artist]);
-
-  useEffect(() => {
     if (currentTrack.videoId || !isPlaying) return;
     const timer = window.setInterval(() => {
       setCurrentTimeSec((prev) => {
@@ -2255,15 +2070,19 @@ export function App() {
     const desktopChanged =
       patch.minimizeToTray !== undefined ||
       patch.startWithWindows !== undefined ||
-      patch.startMinimized !== undefined;
+      patch.startMinimized !== undefined ||
+      patch.miniPlayerEnabled !== undefined ||
+      patch.miniPlayerStyle !== undefined;
     const autostartChanged =
       patch.startWithWindows !== undefined || patch.startMinimized !== undefined;
 
     if (desktopChanged && isTauriRuntime()) {
-      void invoke("sync_desktop_settings", {
+      void syncDesktopSettings({
         minimizeToTray: next.minimizeToTray,
         startWithWindows: next.startWithWindows,
         startMinimized: next.startMinimized,
+        miniPlayerEnabled: next.miniPlayerEnabled,
+        miniPlayerStyle: next.miniPlayerStyle,
         updateAutostart: autostartChanged,
       }).catch((err) => {
         setAppSettings(prevSettings);
@@ -2709,6 +2528,127 @@ export function App() {
       });
     }
   };
+
+  const currentTrackLiked = isTrackLiked(likedSet, currentTrack);
+  const desktopHandlersRef = useRef<DesktopMediaHandlers>({
+    togglePlay: handleTogglePlay,
+    prev: handlePrev,
+    next: handleNext,
+    seek: handleSeek,
+    toggleLike: () => handleToggleLike(currentTrack),
+    setVolume: (val: number) => {
+      setVolume(val);
+      if (val > 0 && isMuted) setIsMuted(false);
+    },
+    selectQueueIndex: (index: number) => {
+      const target = queue[index];
+      if (target) {
+        void startTrackPlayback(target, { queueIndex: index });
+      }
+    },
+  });
+  desktopHandlersRef.current = {
+    togglePlay: handleTogglePlay,
+    prev: handlePrev,
+    next: handleNext,
+    seek: handleSeek,
+    toggleLike: () => handleToggleLike(currentTrack),
+    setVolume: (val: number) => {
+      setVolume(val);
+      if (val > 0 && isMuted) setIsMuted(false);
+    },
+    selectQueueIndex: (index: number) => {
+      const target = queue[index];
+      if (target) {
+        void startTrackPlayback(target, { queueIndex: index });
+      }
+    },
+  };
+
+  const wholeCurrentSec = Math.floor(currentTimeSec);
+  const miniPlayerAccent =
+    appSettings.miniPlayerAccentMode === "custom"
+      ? appSettings.miniPlayerCustomAccent
+      : theme.accent;
+  const miniPlayerSecondary =
+    appSettings.miniPlayerAccentMode === "custom"
+      ? appSettings.miniPlayerCustomSecondary
+      : theme.secondary;
+
+  const miniQueueData = useMemo<MiniPlayerQueuePayload>(() => {
+    if (!account.connected || queue.length === 0) {
+      return { items: [], activeIndex: -1 };
+    }
+    const activeIdx = resolveQueueIndex(queue, queueIndex, currentTrack.id);
+    const items = queue.map((t, i) => ({
+      queueIndex: i,
+      id: t.id,
+      title: t.title,
+      artist: t.artist,
+      thumbnailUrl: t.thumbnailUrl,
+      coverGradient: t.coverGradient,
+      durationSec: t.durationSec,
+    }));
+    return { items, activeIndex: activeIdx };
+  }, [account.connected, queue, queueIndex, currentTrack.id]);
+
+  const miniPlayerSnapshot = useMemo<MiniPlayerSnapshot>(
+    () => ({
+      connected: account.connected,
+      track: account.connected
+        ? {
+            id: currentTrack.id,
+            title: currentTrack.title,
+            artist: currentTrack.artist,
+            thumbnailUrl: currentTrack.thumbnailUrl,
+            coverGradient: currentTrack.coverGradient,
+            durationSec: currentTrack.durationSec,
+            isLiked: currentTrackLiked,
+          }
+        : null,
+      isPlaying,
+      audioLoading,
+      currentTimeSec: wholeCurrentSec,
+      durationSec:
+        audioDurationSec > 0 ? audioDurationSec : currentTrack.durationSec,
+      volume,
+      isMuted,
+      style: appSettings.miniPlayerStyle,
+      idleOpacity: appSettings.miniPlayerIdleOpacity,
+      idleCover: appSettings.miniPlayerIdleCover,
+      accent: miniPlayerAccent,
+      secondary: miniPlayerSecondary,
+    }),
+    [
+      account.connected,
+      currentTrack.id,
+      currentTrack.title,
+      currentTrack.artist,
+      currentTrack.thumbnailUrl,
+      currentTrack.coverGradient,
+      currentTrack.durationSec,
+      currentTrackLiked,
+      isPlaying,
+      audioLoading,
+      wholeCurrentSec,
+      audioDurationSec,
+      volume,
+      isMuted,
+      appSettings.miniPlayerStyle,
+      appSettings.miniPlayerIdleOpacity,
+      appSettings.miniPlayerIdleCover,
+      miniPlayerAccent,
+      miniPlayerSecondary,
+    ],
+  );
+
+  useDesktopBridge({
+    appSettingsRef,
+    accountConnectedRef,
+    mediaHandlersRef: desktopHandlersRef,
+    miniPlayerSnapshot,
+    miniPlayerQueue: miniQueueData,
+  });
 
   const handlePlayNext = (track: Track) => {
     if (queue.length === 0) {

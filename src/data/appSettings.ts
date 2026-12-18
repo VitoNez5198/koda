@@ -1,6 +1,9 @@
 import { Track } from "./mockLibrary";
 
 export type RepeatMode = "off" | "all" | "one";
+export type MiniPlayerStyle = "capsule" | "card" | "cover";
+export type MiniPlayerIdleCover = "desaturated" | "soft";
+export type MiniPlayerAccentMode = "app" | "custom";
 
 export interface AppSettings {
   rememberPlayback: boolean;
@@ -10,6 +13,13 @@ export interface AppSettings {
   minimizeToTray: boolean;
   startWithWindows: boolean;
   startMinimized: boolean;
+  miniPlayerEnabled: boolean;
+  miniPlayerStyle: MiniPlayerStyle;
+  miniPlayerIdleOpacity: number;
+  miniPlayerIdleCover: MiniPlayerIdleCover;
+  miniPlayerAccentMode: MiniPlayerAccentMode;
+  miniPlayerCustomAccent: string;
+  miniPlayerCustomSecondary: string;
   autoCheckUpdates: boolean;
 }
 
@@ -21,6 +31,13 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   minimizeToTray: false,
   startWithWindows: false,
   startMinimized: false,
+  miniPlayerEnabled: false,
+  miniPlayerStyle: "capsule",
+  miniPlayerIdleOpacity: 42,
+  miniPlayerIdleCover: "desaturated",
+  miniPlayerAccentMode: "app",
+  miniPlayerCustomAccent: "#ff4c84",
+  miniPlayerCustomSecondary: "#7a5afd",
   autoCheckUpdates: true,
 };
 
@@ -40,11 +57,39 @@ export function loadAppSettings(): AppSettings {
       parsed.settingsVersion === APP_SETTINGS_VERSION
         ? Boolean(parsed.rememberPosition)
         : false;
+    const style: MiniPlayerStyle =
+      parsed.miniPlayerStyle === "card" || parsed.miniPlayerStyle === "cover"
+        ? parsed.miniPlayerStyle
+        : "capsule";
+    const idleCover: MiniPlayerIdleCover =
+      parsed.miniPlayerIdleCover === "soft" ? "soft" : "desaturated";
+    const accentMode: MiniPlayerAccentMode =
+      parsed.miniPlayerAccentMode === "custom" ? "custom" : "app";
+    const rawOpacity =
+      typeof parsed.miniPlayerIdleOpacity === "number" &&
+      Number.isFinite(parsed.miniPlayerIdleOpacity)
+        ? Math.round(parsed.miniPlayerIdleOpacity)
+        : DEFAULT_APP_SETTINGS.miniPlayerIdleOpacity;
+    const idleOpacity = Math.max(20, Math.min(85, rawOpacity));
     return {
       ...DEFAULT_APP_SETTINGS,
       ...parsed,
       rememberPosition: migratedRememberPos,
       audioQuality: parsed.audioQuality === "128" ? "128" : "256",
+      miniPlayerStyle: style,
+      miniPlayerIdleOpacity: idleOpacity,
+      miniPlayerIdleCover: idleCover,
+      miniPlayerAccentMode: accentMode,
+      miniPlayerCustomAccent:
+        typeof parsed.miniPlayerCustomAccent === "string" &&
+        parsed.miniPlayerCustomAccent.trim()
+          ? parsed.miniPlayerCustomAccent
+          : DEFAULT_APP_SETTINGS.miniPlayerCustomAccent,
+      miniPlayerCustomSecondary:
+        typeof parsed.miniPlayerCustomSecondary === "string" &&
+        parsed.miniPlayerCustomSecondary.trim()
+          ? parsed.miniPlayerCustomSecondary
+          : DEFAULT_APP_SETTINGS.miniPlayerCustomSecondary,
     };
   } catch {
     return DEFAULT_APP_SETTINGS;

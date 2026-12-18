@@ -30,9 +30,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                desktop::handle_window_close_requested(window, api);
-            }
+            desktop::handle_window_event(window, event);
         })
         .invoke_handler(tauri::generate_handler![
             auth::get_ytm_account,
@@ -41,6 +39,10 @@ pub fn run() {
             auth::logout_ytm,
             desktop::sync_desktop_settings,
             desktop::sync_native_playback_state,
+            desktop::set_mini_player_visible,
+            desktop::expand_main_from_mini_player,
+            desktop::set_mini_player_queue_open,
+            desktop::get_mini_player_queue_layout,
             ytmusic::get_ytm_library,
             ytmusic::get_ytm_home,
             ytmusic::get_ytm_playlist_tracks,
