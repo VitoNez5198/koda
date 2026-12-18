@@ -111,6 +111,11 @@ function formatErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+interface SessionStatusDto {
+  status: "valid" | "refreshed" | "needs_login" | "offline" | "guest";
+  account: YtmAccount;
+}
+
 interface ContextMenuState {
   track: Track;
   x: number;
@@ -516,6 +521,9 @@ export function App() {
   appSettingsRef.current = appSettings;
   const accountConnectedRef = useRef<boolean>(account.connected);
   accountConnectedRef.current = account.connected;
+  const syncRetryTimerRef = useRef<number | null>(null);
+  const syncRetryCountRef = useRef<number>(0);
+  const pendingOfflineSyncRef = useRef<boolean>(false);
   const playbackSnapshotRef = useRef<StoredPlaybackSession>({
     currentTrack,
     queue,
@@ -722,9 +730,57 @@ export function App() {
 
   const syncAccountData = useCallback(
     async (notifySuccess: boolean) => {
+      if (syncRetryTimerRef.current) {
+        window.clearTimeout(syncRetryTimerRef.current);
+        syncRetryTimerRef.current = null;
+      }
+
+      const scheduleRetry = () => {
+        const delays = [4000, 10000, 20000];
+        const attempt = syncRetryCountRef.current;
+        if (attempt >= delays.length) return;
+        syncRetryCountRef.current = attempt + 1;
+        syncRetryTimerRef.current = window.setTimeout(() => {
+          syncRetryTimerRef.current = null;
+          if (accountConnectedRef.current) {
+            void syncAccountData(false);
+          }
+        }, delays[attempt]);
+      };
+
       setSyncingLibrary(true);
       try {
+        if (isTauriRuntime()) {
+          const sessionCheck = await invoke<SessionStatusDto>("ensure_ytm_session");
+          if (sessionCheck.status === "guest") {
+            pendingOfflineSyncRef.current = false;
+            syncRetryCountRef.current = 0;
+            return;
+          }
+          if (sessionCheck.status === "offline") {
+            pendingOfflineSyncRef.current = true;
+            if (notifySuccess) {
+              showToast("Sin conexión con YouTube Music. Reintentando…");
+            }
+            scheduleRetry();
+            return;
+          }
+          if (sessionCheck.status === "needs_login") {
+            pendingOfflineSyncRef.current = false;
+            syncRetryCountRef.current = 0;
+            showToast(
+              "Tu sesión de Google expiró. Reconecta tu cuenta desde tu perfil.",
+            );
+            return;
+          }
+          if (sessionCheck.account.connected) {
+            setAccount(sessionCheck.account);
+          }
+        }
+
         const [libRes, homeRes] = await Promise.all([getYtmLibrary(), getYtmHome()]);
+        pendingOfflineSyncRef.current = false;
+        syncRetryCountRef.current = 0;
 
         let remoteItems: PlaylistItem[] = [];
         if (libRes.connected) {
@@ -824,6 +880,8 @@ export function App() {
           showToast("Biblioteca de YouTube Music sincronizada");
         }
       } catch (err) {
+        pendingOfflineSyncRef.current = true;
+        scheduleRetry();
         if (notifySuccess) {
           showToast(
             typeof err === "string"
@@ -839,6 +897,12 @@ export function App() {
   );
 
   const stopAllAudio = useCallback(() => {
+    if (syncRetryTimerRef.current) {
+      window.clearTimeout(syncRetryTimerRef.current);
+      syncRetryTimerRef.current = null;
+    }
+    syncRetryCountRef.current = 0;
+    pendingOfflineSyncRef.current = false;
     playRequestIdRef.current += 1;
     contextVersionRef.current += 1;
     radioPoolRef.current = [];
@@ -936,6 +1000,23 @@ export function App() {
       if (unlisten) unlisten();
     };
   }, [stopAllAudio, syncAccountData]);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      if (accountConnectedRef.current && pendingOfflineSyncRef.current) {
+        syncRetryCountRef.current = 0;
+        void syncAccountData(false);
+      }
+    };
+    window.addEventListener("online", handleOnline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      if (syncRetryTimerRef.current) {
+        window.clearTimeout(syncRetryTimerRef.current);
+        syncRetryTimerRef.current = null;
+      }
+    };
+  }, [syncAccountData]);
 
   useEffect(() => {
     searchSessionIdRef.current += 1;

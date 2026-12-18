@@ -4,14 +4,19 @@ use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::webview::{Cookie, WebviewWindow, WebviewWindowBuilder};
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl};
 
 const LOGIN_WINDOW_LABEL: &str = "ytm-login";
+const REFRESH_WINDOW_LABEL: &str = "ytm-refresh";
 pub const YTM_ORIGIN: &str = "https://music.youtube.com";
 pub const YTM_CLIENT_VERSION: &str = "1.20260101.01.00";
 pub const EDGE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 Edg/134.0.0.0";
+
+static SESSION_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static REFRESH_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +45,19 @@ pub struct StoredSession {
     pub account: YtmAccount,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStatusDto {
+    pub status: String,
+    pub account: YtmAccount,
+}
+
+enum SessionCheck {
+    Valid(YtmAccount),
+    Stale,
+    NetworkError,
+}
+
 fn session_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
@@ -59,9 +77,158 @@ fn cookies_file(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 pub fn load_session(app: &AppHandle) -> Option<StoredSession> {
+    let _guard = SESSION_IO_LOCK.get_or_init(|| Mutex::new(())).lock().ok();
     let path = session_file(app).ok()?;
     let raw = fs::read_to_string(path).ok()?;
     serde_json::from_str::<StoredSession>(&raw).ok()
+}
+
+fn write_session_file(app: &AppHandle, session: &StoredSession) {
+    let _guard = SESSION_IO_LOCK.get_or_init(|| Mutex::new(())).lock().ok();
+    if let Ok(s_path) = session_file(app) {
+        if let Ok(json_str) = serde_json::to_string_pretty(session) {
+            if let Err(err) = fs::write(s_path, json_str) {
+                eprintln!("[Soniq auth] Error guardando sesión: {err}");
+            }
+        }
+    }
+}
+
+fn save_cookies_as_session(
+    app: &AppHandle,
+    cookies: &[Cookie<'static>],
+    cookie_header: String,
+    sapisid: String,
+    account: &YtmAccount,
+) {
+    if let Ok(c_path) = cookies_file(app) {
+        if let Err(err) = write_netscape_cookies(&c_path, cookies) {
+            eprintln!("[Soniq auth] {err}");
+        }
+    }
+    let session = StoredSession {
+        cookie_header,
+        sapisid,
+        account: account.clone(),
+    };
+    write_session_file(app, &session);
+}
+
+fn merge_cookie_header(
+    existing_header: &str,
+    set_cookie_headers: &[String],
+) -> Option<(String, Option<String>)> {
+    if set_cookie_headers.is_empty() {
+        return None;
+    }
+
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut index_by_name: HashMap<String, usize> = HashMap::new();
+
+    for segment in existing_header.split(';') {
+        let trimmed = segment.trim();
+        let Some((name, val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let clean_name = name.trim();
+        if clean_name.is_empty() {
+            continue;
+        }
+        let clean_val = val.trim().to_string();
+        if let Some(&idx) = index_by_name.get(clean_name) {
+            pairs[idx].1 = clean_val;
+        } else {
+            index_by_name.insert(clean_name.to_string(), pairs.len());
+            pairs.push((clean_name.to_string(), clean_val));
+        }
+    }
+
+    let mut changed = false;
+    let mut new_sapisid: Option<String> = None;
+
+    for raw in set_cookie_headers {
+        let mut parts = raw.split(';');
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        let Some((name, val)) = first.trim().split_once('=') else {
+            continue;
+        };
+        let clean_name = name.trim();
+        let clean_val = val.trim();
+        if clean_name.is_empty()
+            || clean_val.is_empty()
+            || clean_val.eq_ignore_ascii_case("EXPIRED")
+            || clean_val.eq_ignore_ascii_case("deleted")
+        {
+            continue;
+        }
+
+        let is_delete = parts.any(|attr| {
+            let lower = attr.trim().to_ascii_lowercase();
+            lower == "max-age=0" || lower.starts_with("max-age=-")
+        });
+        if is_delete {
+            continue;
+        }
+
+        if let Some(&idx) = index_by_name.get(clean_name) {
+            if pairs[idx].1 != clean_val {
+                pairs[idx].1 = clean_val.to_string();
+                changed = true;
+            }
+        } else {
+            index_by_name.insert(clean_name.to_string(), pairs.len());
+            pairs.push((clean_name.to_string(), clean_val.to_string()));
+            changed = true;
+        }
+
+        if matches!(
+            clean_name,
+            "SAPISID" | "__Secure-3PAPISID" | "__Secure-1PAPISID"
+        ) {
+            new_sapisid = Some(clean_val.to_string());
+        }
+    }
+
+    if !changed {
+        return None;
+    }
+
+    let merged = pairs
+        .into_iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some((merged, new_sapisid))
+}
+
+pub fn update_session_cookies(app: &AppHandle, set_cookie_headers: &[String]) {
+    if set_cookie_headers.is_empty() {
+        return;
+    }
+    let _guard = SESSION_IO_LOCK.get_or_init(|| Mutex::new(())).lock().ok();
+    let Ok(s_path) = session_file(app) else {
+        return;
+    };
+    let Ok(raw) = fs::read_to_string(&s_path) else {
+        return;
+    };
+    let Ok(mut session) = serde_json::from_str::<StoredSession>(&raw) else {
+        return;
+    };
+    let Some((merged, next_sapisid)) = merge_cookie_header(&session.cookie_header, set_cookie_headers)
+    else {
+        return;
+    };
+
+    session.cookie_header = merged;
+    if let Some(sap) = next_sapisid {
+        session.sapisid = sap;
+    }
+    if let Ok(json_str) = serde_json::to_string_pretty(&session) {
+        let _ = fs::write(s_path, json_str);
+    }
 }
 
 pub fn cookies_path(app: &AppHandle) -> Option<PathBuf> {
@@ -149,17 +316,13 @@ fn find_header_renderer(val: &Value) -> Option<&Value> {
     }
 }
 
-async fn fetch_ytm_account(cookie_header: &str, sapisid: &str) -> YtmAccount {
-    let fallback = YtmAccount {
-        connected: true,
-        name: "Cuenta de YouTube Music".to_string(),
-        email: "Conectado con Google".to_string(),
-        avatar_url: None,
-    };
-
-    let client = match reqwest::Client::builder().build() {
+async fn check_session_status(cookie_header: &str, sapisid: &str) -> SessionCheck {
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+    {
         Ok(c) => c,
-        Err(_) => return fallback,
+        Err(_) => return SessionCheck::NetworkError,
     };
 
     let auth_header = generate_sapisidhash(sapisid);
@@ -189,26 +352,33 @@ async fn fetch_ytm_account(cookie_header: &str, sapisid: &str) -> YtmAccount {
         .await;
 
     let Ok(response) = resp else {
-        return fallback;
+        return SessionCheck::NetworkError;
     };
+    let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return SessionCheck::Stale;
+    }
+    if !status.is_success() {
+        return SessionCheck::NetworkError;
+    }
     let Ok(json_val) = response.json::<Value>().await else {
-        return fallback;
+        return SessionCheck::Stale;
     };
 
     let Some(header) = find_header_renderer(&json_val) else {
-        return fallback;
+        return SessionCheck::Stale;
     };
 
     let name = header
         .get("accountName")
         .and_then(extract_text)
-        .unwrap_or_else(|| fallback.name.clone());
+        .unwrap_or_else(|| "Cuenta de YouTube Music".to_string());
 
     let email = header
         .get("email")
         .and_then(extract_text)
         .or_else(|| header.get("channelHandle").and_then(extract_text))
-        .unwrap_or_else(|| fallback.email.clone());
+        .unwrap_or_else(|| "Conectado con Google".to_string());
 
     let avatar_url = header
         .get("accountPhoto")
@@ -219,11 +389,187 @@ async fn fetch_ytm_account(cookie_header: &str, sapisid: &str) -> YtmAccount {
         .and_then(|u| u.as_str())
         .map(|s| s.to_string());
 
-    YtmAccount {
+    SessionCheck::Valid(YtmAccount {
         connected: true,
         name,
         email,
         avatar_url,
+    })
+}
+
+async fn fetch_ytm_account(cookie_header: &str, sapisid: &str) -> YtmAccount {
+    match check_session_status(cookie_header, sapisid).await {
+        SessionCheck::Valid(account) => account,
+        _ => YtmAccount {
+            connected: true,
+            name: "Cuenta de YouTube Music".to_string(),
+            email: "Conectado con Google".to_string(),
+            avatar_url: None,
+        },
+    }
+}
+
+fn extract_cookie_header_and_sapisid(cookies: &[Cookie<'static>]) -> Option<(String, String)> {
+    let sapisid = cookies
+        .iter()
+        .find(|c| {
+            matches!(
+                c.name(),
+                "SAPISID" | "__Secure-3PAPISID" | "__Secure-1PAPISID"
+            )
+        })
+        .map(|c| c.value().to_string())?;
+
+    let cookie_header = cookies
+        .iter()
+        .map(|c| format!("{}={}", c.name(), c.value()))
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some((cookie_header, sapisid))
+}
+
+async fn refresh_ytm_session_silently(app: &AppHandle) -> SessionCheck {
+    let lock = REFRESH_LOCK.get_or_init(|| tokio::sync::Mutex::new(()));
+    let _guard = lock.lock().await;
+
+    if let Some(session) = load_session(app) {
+        if let SessionCheck::Valid(acc) =
+            check_session_status(&session.cookie_header, &session.sapisid).await
+        {
+            return SessionCheck::Valid(acc);
+        }
+    }
+
+    if let Some(main_win) = app.get_webview_window("main") {
+        let cookies = collect_youtube_cookies(&main_win);
+        if let Some((header, sapisid)) = extract_cookie_header_and_sapisid(&cookies) {
+            if let SessionCheck::Valid(acc) = check_session_status(&header, &sapisid).await {
+                save_cookies_as_session(app, &cookies, header, sapisid, &acc);
+                return SessionCheck::Valid(acc);
+            }
+        }
+    }
+
+    if let Some(existing) = app.get_webview_window(REFRESH_WINDOW_LABEL) {
+        let _ = existing.close();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+
+    let Ok(url) = Url::parse(YTM_ORIGIN) else {
+        return SessionCheck::Stale;
+    };
+
+    let Ok(refresh_win) = WebviewWindowBuilder::new(
+        app,
+        REFRESH_WINDOW_LABEL,
+        WebviewUrl::External(url),
+    )
+    .title("Actualizando sesión — Koda")
+    .inner_size(420.0, 320.0)
+    .decorations(false)
+    .skip_taskbar(true)
+    .visible(false)
+    .focused(false)
+    .build()
+    else {
+        return SessionCheck::Stale;
+    };
+
+    let mut result = SessionCheck::Stale;
+    let mut login_redirect_hits = 0u8;
+    let mut ytm_ready_hits = 0u8;
+
+    for _ in 0..15 {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+
+        let Ok(current_url) = refresh_win.url() else {
+            continue;
+        };
+        let host = current_url.host_str().unwrap_or("");
+        if host.contains("accounts.google.com") {
+            login_redirect_hits = login_redirect_hits.saturating_add(1);
+            if login_redirect_hits >= 3 {
+                result = SessionCheck::Stale;
+                break;
+            }
+            continue;
+        }
+        if host != "music.youtube.com" {
+            continue;
+        }
+
+        ytm_ready_hits = ytm_ready_hits.saturating_add(1);
+        if ytm_ready_hits < 2 {
+            continue;
+        }
+
+        let cookies = collect_youtube_cookies(&refresh_win);
+        let Some((header, sapisid)) = extract_cookie_header_and_sapisid(&cookies) else {
+            continue;
+        };
+
+        match check_session_status(&header, &sapisid).await {
+            SessionCheck::Valid(acc) => {
+                save_cookies_as_session(app, &cookies, header, sapisid, &acc);
+                result = SessionCheck::Valid(acc);
+                break;
+            }
+            SessionCheck::NetworkError => {
+                result = SessionCheck::NetworkError;
+                break;
+            }
+            SessionCheck::Stale => {}
+        }
+    }
+
+    let _ = refresh_win.close();
+    result
+}
+
+#[tauri::command]
+pub async fn ensure_ytm_session(app: AppHandle) -> SessionStatusDto {
+    let Some(session) = load_session(&app) else {
+        return SessionStatusDto {
+            status: "guest".to_string(),
+            account: YtmAccount::default(),
+        };
+    };
+
+    match check_session_status(&session.cookie_header, &session.sapisid).await {
+        SessionCheck::Valid(acc) => {
+            if session.account.name != acc.name
+                || session.account.email != acc.email
+                || session.account.avatar_url != acc.avatar_url
+            {
+                let updated = StoredSession {
+                    account: acc.clone(),
+                    ..session
+                };
+                write_session_file(&app, &updated);
+            }
+            SessionStatusDto {
+                status: "valid".to_string(),
+                account: acc,
+            }
+        }
+        SessionCheck::NetworkError => SessionStatusDto {
+            status: "offline".to_string(),
+            account: session.account,
+        },
+        SessionCheck::Stale => match refresh_ytm_session_silently(&app).await {
+            SessionCheck::Valid(acc) => SessionStatusDto {
+                status: "refreshed".to_string(),
+                account: acc,
+            },
+            SessionCheck::NetworkError => SessionStatusDto {
+                status: "offline".to_string(),
+                account: session.account,
+            },
+            SessionCheck::Stale => SessionStatusDto {
+                status: "needs_login".to_string(),
+                account: session.account,
+            },
+        },
     }
 }
 
@@ -320,51 +666,20 @@ pub async fn open_ytm_login(
             }
 
             let cookies = collect_youtube_cookies(&login_win);
-            let sapisid = cookies
-                .iter()
-                .find(|c| {
-                    matches!(
-                        c.name(),
-                        "SAPISID" | "__Secure-3PAPISID" | "__Secure-1PAPISID"
-                    )
-                })
-                .map(|c| c.value().to_string());
-
-            let Some(sapisid_value) = sapisid else {
+            let Some((cookie_header, sapisid_value)) =
+                extract_cookie_header_and_sapisid(&cookies)
+            else {
                 continue;
             };
 
             eprintln!("[Soniq auth] Sesión de YouTube Music detectada ({} cookies).", cookies.len());
-
-            let cookie_header = cookies
-                .iter()
-                .map(|c| format!("{}={}", c.name(), c.value()))
-                .collect::<Vec<_>>()
-                .join("; ");
-
-            if let Ok(c_path) = cookies_file(&app_handle) {
-                if let Err(err) = write_netscape_cookies(&c_path, &cookies) {
-                    eprintln!("[Soniq auth] {err}");
-                }
-            }
 
             let _ = login_win.close();
 
             let account = fetch_ytm_account(&cookie_header, &sapisid_value).await;
             eprintln!("[Soniq auth] Cuenta obtenida: {}", account.name);
 
-            let session = StoredSession {
-                cookie_header,
-                sapisid: sapisid_value,
-                account: account.clone(),
-            };
-            if let Ok(s_path) = session_file(&app_handle) {
-                if let Ok(json_str) = serde_json::to_string_pretty(&session) {
-                    if let Err(err) = fs::write(s_path, json_str) {
-                        eprintln!("[Soniq auth] Error guardando sesión: {err}");
-                    }
-                }
-            }
+            save_cookies_as_session(&app_handle, &cookies, cookie_header, sapisid_value, &account);
             let _ = app_handle.emit("ytm-auth-changed", account);
             break;
         }
@@ -446,7 +761,7 @@ pub async fn logout_ytm(app: AppHandle) -> Result<YtmAccount, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::should_delete_cookie_on_logout;
+    use super::{merge_cookie_header, should_delete_cookie_on_logout};
 
     #[test]
     fn logout_preserves_google_2fa_trusted_device_cookies() {
@@ -468,5 +783,28 @@ mod tests {
                 assert!(should_delete_cookie_on_logout(origin, name));
             }
         }
+    }
+
+    #[test]
+    fn merge_cookie_header_updates_rotating_cookies_and_skips_unchanged() {
+        let initial = "SAPISID=sap1; __Secure-1PSIDTS=old_ts1; SID=sid1";
+        let unchanged = vec![
+            "__Secure-1PSIDTS=old_ts1; Path=/; Secure".to_string(),
+            "SID=deleted; Max-Age=0; Path=/".to_string(),
+        ];
+        assert!(merge_cookie_header(initial, &unchanged).is_none());
+
+        let updates = vec![
+            "__Secure-1PSIDTS=fresh_ts2; Path=/; Secure; HttpOnly".to_string(),
+            "__Secure-3PSIDTS=fresh_3p; Path=/; Secure".to_string(),
+            "SAPISID=expired; Max-Age=0; Path=/".to_string(),
+        ];
+        let (merged, next_sap) =
+            merge_cookie_header(initial, &updates).expect("should detect updated cookies");
+        assert_eq!(next_sap, None);
+        assert!(merged.contains("SAPISID=sap1"));
+        assert!(merged.contains("__Secure-1PSIDTS=fresh_ts2"));
+        assert!(merged.contains("__Secure-3PSIDTS=fresh_3p"));
+        assert!(!merged.contains("old_ts1"));
     }
 }

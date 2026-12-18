@@ -36,6 +36,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             auth::get_ytm_account,
+            auth::ensure_ytm_session,
             auth::open_ytm_login,
             auth::logout_ytm,
             desktop::sync_desktop_settings,

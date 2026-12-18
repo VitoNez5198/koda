@@ -303,6 +303,16 @@ async fn innertube_post_with_visitor(
         .await
         .map_err(|e| format!("Error conectando con YouTube Music: {e}"))?;
 
+    let set_cookies: Vec<String> = resp
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
+        .collect();
+    if !set_cookies.is_empty() {
+        auth::update_session_cookies(app, &set_cookies);
+    }
+
     if !resp.status().is_success() {
         return Err(format!("YouTube Music respondió con estado {}", resp.status()));
     }
