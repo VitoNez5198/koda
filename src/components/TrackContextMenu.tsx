@@ -12,6 +12,7 @@ interface TrackContextMenuProps {
   onPlayNow: (track: Track) => void;
   onPlayNext: (track: Track) => void;
   onAddToQueue: (track: Track) => void;
+  onStartRadio?: (track: Track) => void;
   onToggleLike: (track: Track) => void;
   onToggleTrackInPlaylist: (track: Track, playlistId: string) => void;
   onCreatePlaylistWithTrack: (track: Track) => void;
@@ -34,6 +35,7 @@ export function TrackContextMenu({
   onPlayNow,
   onPlayNext,
   onAddToQueue,
+  onStartRadio,
   onToggleLike,
   onToggleTrackInPlaylist,
   onCreatePlaylistWithTrack,
@@ -83,12 +85,6 @@ export function TrackContextMenu({
   }, [position, canRemoveFromCurrent, inQueueContext]);
 
   useEffect(() => {
-    const handleMouseDown = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        onClose();
-      }
-    };
-
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         onClose();
@@ -97,14 +93,10 @@ export function TrackContextMenu({
 
     const handleDismiss = () => onClose();
 
-    document.addEventListener("mousedown", handleMouseDown);
     document.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("scroll", handleDismiss, true);
     window.addEventListener("resize", handleDismiss);
     return () => {
-      document.removeEventListener("mousedown", handleMouseDown);
       document.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("scroll", handleDismiss, true);
       window.removeEventListener("resize", handleDismiss);
     };
   }, [onClose]);
@@ -115,13 +107,33 @@ export function TrackContextMenu({
   };
 
   return (
-    <div
-      ref={menuRef}
-      className="context-menu"
-      style={{ left: coords.x, top: coords.y }}
-      role="menu"
-      aria-label={`Opciones para ${track.title}`}
-    >
+    <>
+      <div
+        className="context-menu-backdrop"
+        aria-hidden="true"
+        onMouseDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+        }}
+      />
+      <div
+        ref={menuRef}
+        className="context-menu"
+        style={{ left: coords.x, top: coords.y }}
+        role="menu"
+        aria-label={`Opciones para ${track.title}`}
+        onContextMenu={(e) => e.preventDefault()}
+      >
       <button
         type="button"
         role="menuitem"
@@ -157,6 +169,20 @@ export function TrackContextMenu({
         </span>
         <span>Añadir a la cola</span>
       </button>
+
+      {onStartRadio && (
+        <button
+          type="button"
+          role="menuitem"
+          className="menu-item"
+          onClick={() => runAndClose(() => onStartRadio(track))}
+        >
+          <span className="material-symbol" style={{ fontSize: 18 }}>
+            radio
+          </span>
+          <span>Iniciar radio</span>
+        </button>
+      )}
 
       <div className="context-menu__divider" />
 
@@ -345,6 +371,7 @@ export function TrackContextMenu({
         </span>
         <span>Compartir</span>
       </button>
-    </div>
+      </div>
+    </>
   );
 }

@@ -1,4 +1,3 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useRef, useState } from "react";
 import { LyricLine, Track, formatTime } from "../data/mockLibrary";
 import {
@@ -68,7 +67,6 @@ export function FullscreenLyrics({
   onSelectPlaylistTrack,
   onClearQueue,
 }: FullscreenLyricsProps) {
-  const [winFullscreen, setWinFullscreen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<"queue" | "playlist">("queue");
   const queueScrollRef = useRef<HTMLDivElement | null>(null);
@@ -85,15 +83,6 @@ export function FullscreenLyrics({
           if (currentTimeSec + lyricOffsetSec >= line.timeSec) return idx;
           return best;
         }, -1);
-
-  useEffect(() => {
-    try {
-      const win = getCurrentWindow();
-      void win.isMaximized().then(setWinFullscreen).catch(() => {});
-    } catch {
-      // Ejecutando fuera de Tauri
-    }
-  }, []);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -123,16 +112,6 @@ export function FullscreenLyrics({
     const rect = event.currentTarget.getBoundingClientRect();
     const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
     onSeek(Math.round(ratio * totalSec));
-  };
-
-  const toggleNativeFullscreen = async () => {
-    try {
-      const win = getCurrentWindow();
-      await win.toggleMaximize();
-      setWinFullscreen(await win.isMaximized());
-    } catch {
-      setWinFullscreen((prev) => !prev);
-    }
   };
 
   const prevLine = activeLyricIndex > 0 ? lyrics[activeLyricIndex - 1] : null;
@@ -208,24 +187,14 @@ export function FullscreenLyrics({
           <button
             type="button"
             className="secondary-pill-btn fs-top-btn"
-            onClick={() => void toggleNativeFullscreen()}
-          >
-            <span className="material-symbol" style={{ fontSize: 16 }}>
-              {winFullscreen ? "close_fullscreen" : "fullscreen"}
-            </span>
-            <span>{winFullscreen ? "Restaurar ventana" : "Maximizar ventana"}</span>
-          </button>
-
-          <button
-            type="button"
-            className="circle-btn"
-            aria-label="Cerrar letras en pantalla completa"
-            title="Cerrar (Esc)"
+            aria-label="Salir de pantalla completa"
+            title="Salir (Esc)"
             onClick={onClose}
           >
-            <span className="material-symbol" style={{ fontSize: 18 }}>
-              close
+            <span className="material-symbol" style={{ fontSize: 16 }}>
+              close_fullscreen
             </span>
+            <span>Salir</span>
           </button>
         </div>
       </div>

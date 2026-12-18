@@ -87,12 +87,6 @@ export function PlaylistContextMenu({
   }, [position, playlist, sortOnly, connected]);
 
   useEffect(() => {
-    const handleMouseDown = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        onClose();
-      }
-    };
-
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         onClose();
@@ -101,14 +95,10 @@ export function PlaylistContextMenu({
 
     const handleDismiss = () => onClose();
 
-    document.addEventListener("mousedown", handleMouseDown);
     document.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("scroll", handleDismiss, true);
     window.addEventListener("resize", handleDismiss);
     return () => {
-      document.removeEventListener("mousedown", handleMouseDown);
       document.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("scroll", handleDismiss, true);
       window.removeEventListener("resize", handleDismiss);
     };
   }, [onClose]);
@@ -141,20 +131,39 @@ export function PlaylistContextMenu({
     });
 
   return (
-    <div
-      ref={menuRef}
-      className="context-menu"
-      style={{ left: coords.x, top: coords.y }}
-      role="menu"
-      aria-label={
-        sortOnly
-          ? "Ordenar biblioteca"
-          : playlist
-            ? `Opciones para ${playlist.title}`
-            : "Opciones de biblioteca"
-      }
-      onContextMenu={(e) => e.preventDefault()}
-    >
+    <>
+      <div
+        className="context-menu-backdrop"
+        aria-hidden="true"
+        onMouseDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+        }}
+      />
+      <div
+        ref={menuRef}
+        className="context-menu"
+        style={{ left: coords.x, top: coords.y }}
+        role="menu"
+        aria-label={
+          sortOnly
+            ? "Ordenar biblioteca"
+            : playlist
+              ? `Opciones para ${playlist.title}`
+              : "Opciones de biblioteca"
+        }
+        onContextMenu={(e) => e.preventDefault()}
+      >
       {sortOnly ? (
         renderSortOptions()
       ) : playlist && source === "card" ? (
@@ -421,6 +430,7 @@ export function PlaylistContextMenu({
           )}
         </>
       )}
-    </div>
+      </div>
+    </>
   );
 }

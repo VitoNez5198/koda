@@ -2441,6 +2441,79 @@ export function App() {
     showToast("Añadida a la cola");
   };
 
+  const handleStartTrackRadio = useCallback(
+    async (track: Track) => {
+      void startTrackPlayback(track, {
+        contextQueue: [track],
+        queueIndex: 0,
+        mode: "radio",
+        openExpanded: true,
+      });
+      showToast(`Radio iniciada con "${track.title}"`);
+
+      if (!track.videoId) return;
+      const versionAtStart = contextVersionRef.current;
+      radioLoadingRef.current = true;
+      try {
+        const dtos = await getYtmRadioMix(track.videoId);
+        if (contextVersionRef.current !== versionAtStart) return;
+
+        const seedTitleKey = normalizeTitleKey(track.title);
+        const seenIds = new Set<string>([track.id, track.videoId]);
+        const seenTitles = new Set<string>(seedTitleKey ? [seedTitleKey] : []);
+        const candidates: Track[] = [];
+        for (const t of dtos.map(dtoToTrack)) {
+          const titleKey = normalizeTitleKey(t.title);
+          if (
+            seenIds.has(t.id) ||
+            (t.videoId && seenIds.has(t.videoId)) ||
+            (titleKey && seenTitles.has(titleKey))
+          ) {
+            continue;
+          }
+          seenIds.add(t.id);
+          if (t.videoId) seenIds.add(t.videoId);
+          if (titleKey) seenTitles.add(titleKey);
+          candidates.push(t);
+        }
+
+        if (candidates.length === 0) return;
+        const initialBatch = candidates.slice(0, 15);
+        radioPoolRef.current = candidates.slice(15);
+
+        setQueue((prev) => {
+          if (contextVersionRef.current !== versionAtStart) return prev;
+          const existingIds = new Set<string>();
+          const existingTitles = new Set<string>();
+          for (const item of prev) {
+            existingIds.add(item.id);
+            if (item.videoId) existingIds.add(item.videoId);
+            const k = normalizeTitleKey(item.title);
+            if (k) existingTitles.add(k);
+          }
+          const extras = initialBatch.filter((item) => {
+            const k = normalizeTitleKey(item.title);
+            return (
+              !existingIds.has(item.id) &&
+              !(item.videoId && existingIds.has(item.videoId)) &&
+              !(k && existingTitles.has(k))
+            );
+          });
+          return extras.length > 0 ? [...prev, ...extras] : prev;
+        });
+
+        initialBatch.slice(0, 2).forEach((t) => void prefetchTrackStream(t, false));
+      } catch {
+        // Si falla la carga anticipada, la radio seguirá buscando al avanzar
+      } finally {
+        if (contextVersionRef.current === versionAtStart) {
+          radioLoadingRef.current = false;
+        }
+      }
+    },
+    [prefetchTrackStream, showToast, startTrackPlayback],
+  );
+
   const handleClearQueue = useCallback(() => {
     playRequestIdRef.current += 1;
     contextVersionRef.current += 1;
@@ -3545,6 +3618,7 @@ export function App() {
           }}
           onPlayNext={handlePlayNext}
           onAddToQueue={handleAddToQueue}
+          onStartRadio={(track) => void handleStartTrackRadio(track)}
           onToggleLike={handleToggleLike}
           onToggleTrackInPlaylist={handleToggleTrackInPlaylist}
           onCreatePlaylistWithTrack={handleCreatePlaylistWithTrack}

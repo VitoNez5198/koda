@@ -1994,6 +1994,13 @@ input:focus-visible {
 }
 
 /* Menú contextual de pista */
+.context-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 59;
+  background: transparent;
+}
+
 .context-menu {
   position: fixed;
   z-index: 60;
