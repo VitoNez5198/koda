@@ -4591,14 +4591,14 @@ input:focus-visible {
 }
 
 .update-banner__notes {
-  margin-top: 3px;
+  margin-top: 4px;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.45;
   color: var(--text-secondary);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  white-space: pre-line;
+  max-height: 112px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .update-banner__progress-wrap {

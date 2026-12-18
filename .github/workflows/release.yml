@@ -33,6 +33,25 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Extract release notes
+        id: release-notes
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $fallback = 'Instalador oficial de Koda para Windows. Las instalaciones existentes se actualizan automáticamente.'
+          $body = $fallback
+          if (Test-Path CHANGELOG.md) {
+            $changelog = Get-Content -Raw -Encoding UTF8 CHANGELOG.md
+            $pattern = "(?ms)^##\s+$([regex]::Escape($version))\b[^\r\n]*\r?\n(.*?)(?=^##\s+|\z)"
+            $match = [regex]::Match($changelog, $pattern)
+            if ($match.Success -and $match.Groups[1].Value.Trim()) {
+              $body = $match.Groups[1].Value.Trim()
+            }
+          }
+          "body<<KODA_NOTES_EOF" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          $body | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "KODA_NOTES_EOF" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
       - name: Build and publish Koda installer
         uses: tauri-apps/tauri-action@v0
         env:
@@ -42,7 +61,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: 'Koda v__VERSION__'
-          releaseBody: 'Instalador oficial de Koda para Windows. Las instalaciones existentes se actualizan automáticamente.'
+          releaseBody: ${{ steps.release-notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           args: --bundles nsis
