@@ -304,11 +304,9 @@ export function SearchView({
                   </button>
                 );
               })()}
-              {track.durationSec > 0 && (
-                <span className="track-row__duration">
-                  {formatTime(track.durationSec)}
-                </span>
-              )}
+              <span className="track-row__duration">
+                {track.durationSec > 0 ? formatTime(track.durationSec) : ""}
+              </span>
               <button
                 type="button"
                 className="track-more-btn"

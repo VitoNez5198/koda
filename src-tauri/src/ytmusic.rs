@@ -431,15 +431,30 @@ fn parse_duration_str(text: &str) -> u64 {
     }
     let parts: Vec<&str> = clean.split(':').collect();
     if parts.len() == 2 {
-        let mins = parts[0].trim().parse::<u64>().unwrap_or(0);
-        let secs = parts[1].trim().parse::<u64>().unwrap_or(0);
-        return mins * 60 + secs;
+        let Ok(mins) = parts[0].trim().parse::<u64>() else {
+            return 0;
+        };
+        let Ok(secs) = parts[1].trim().parse::<u64>() else {
+            return 0;
+        };
+        if secs < 60 {
+            return mins * 60 + secs;
+        }
+        return 0;
     }
     if parts.len() == 3 {
-        let hrs = parts[0].trim().parse::<u64>().unwrap_or(0);
-        let mins = parts[1].trim().parse::<u64>().unwrap_or(0);
-        let secs = parts[2].trim().parse::<u64>().unwrap_or(0);
-        return hrs * 3600 + mins * 60 + secs;
+        let Ok(hrs) = parts[0].trim().parse::<u64>() else {
+            return 0;
+        };
+        let Ok(mins) = parts[1].trim().parse::<u64>() else {
+            return 0;
+        };
+        let Ok(secs) = parts[2].trim().parse::<u64>() else {
+            return 0;
+        };
+        if mins < 60 && secs < 60 {
+            return hrs * 3600 + mins * 60 + secs;
+        }
     }
     0
 }
@@ -575,10 +590,25 @@ fn parse_list_item_track(renderer: &Value, default_playlist: &str) -> Option<Ytm
         }
 
         if duration_sec == 0 {
-            if let Some(last_text) = runs.last().and_then(|r| r.get("text")).and_then(|t| t.as_str()) {
-                let parsed = parse_duration_str(last_text);
-                if parsed > 0 {
-                    duration_sec = parsed;
+            for col in cols.iter().skip(1) {
+                if let Some(col_runs) = col
+                    .get("musicResponsiveListItemFlexColumnRenderer")
+                    .and_then(|r| r.get("text"))
+                    .and_then(|t| t.get("runs"))
+                    .and_then(|r| r.as_array())
+                {
+                    for run in col_runs.iter().rev() {
+                        if let Some(text) = run.get("text").and_then(|t| t.as_str()) {
+                            let parsed = parse_duration_str(text);
+                            if parsed > 0 {
+                                duration_sec = parsed;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if duration_sec > 0 {
+                    break;
                 }
             }
         }
@@ -1319,7 +1349,14 @@ pub async fn get_ytm_home(app: AppHandle) -> Result<YtmHomeResult, String> {
             for item in hist_items {
                 if let Some(track) = parse_list_item_track(item, "Más reproducidas") {
                     *history_counts.entry(track.video_id.clone()).or_insert(0) += 1;
-                    if !track_by_id.contains_key(&track.video_id) {
+                    if let Some(existing) = track_by_id.get_mut(&track.video_id) {
+                        if existing.duration_sec == 0 && track.duration_sec > 0 {
+                            existing.duration_sec = track.duration_sec;
+                        }
+                        if existing.thumbnail_url.is_none() && track.thumbnail_url.is_some() {
+                            existing.thumbnail_url = track.thumbnail_url.clone();
+                        }
+                    } else {
                         candidate_order.push(track.video_id.clone());
                         track_by_id.insert(track.video_id.clone(), track);
                     }
@@ -1339,7 +1376,14 @@ pub async fn get_ytm_home(app: AppHandle) -> Result<YtmHomeResult, String> {
                 );
                 for item in likes_items {
                     if let Some(track) = parse_list_item_track(item, "Tus Me Gusta") {
-                        if !track_by_id.contains_key(&track.video_id) {
+                        if let Some(existing) = track_by_id.get_mut(&track.video_id) {
+                            if existing.duration_sec == 0 && track.duration_sec > 0 {
+                                existing.duration_sec = track.duration_sec;
+                            }
+                            if existing.thumbnail_url.is_none() && track.thumbnail_url.is_some() {
+                                existing.thumbnail_url = track.thumbnail_url.clone();
+                            }
+                        } else {
                             candidate_order.push(track.video_id.clone());
                             track_by_id.insert(track.video_id.clone(), track);
                         }
@@ -2962,17 +3006,110 @@ fn claim_radio_track(
     true
 }
 
+fn backfill_track_durations(tracks: &mut [YtmTrack], catalog: &[YtmTrack]) {
+    let mut by_vid: HashMap<&str, &YtmTrack> = HashMap::new();
+    let mut by_title: HashMap<String, &YtmTrack> = HashMap::new();
+
+    for entry in catalog {
+        if entry.duration_sec == 0 && entry.thumbnail_url.is_none() && entry.album.is_empty() {
+            continue;
+        }
+        if !entry.video_id.is_empty() {
+            by_vid
+                .entry(entry.video_id.as_str())
+                .and_modify(|curr| {
+                    if curr.duration_sec == 0 && entry.duration_sec > 0 {
+                        *curr = entry;
+                    }
+                })
+                .or_insert(entry);
+        }
+        let key = normalize_title_key(&entry.title);
+        if !key.is_empty() {
+            by_title
+                .entry(key)
+                .and_modify(|curr| {
+                    if curr.duration_sec == 0 && entry.duration_sec > 0 {
+                        *curr = entry;
+                    }
+                })
+                .or_insert(entry);
+        }
+    }
+
+    for track in tracks {
+        let title_key = normalize_title_key(&track.title);
+        let match_ref = by_vid
+            .get(track.video_id.as_str())
+            .copied()
+            .filter(|m| m.duration_sec > 0)
+            .or_else(|| {
+                if title_key.is_empty() {
+                    None
+                } else {
+                    by_title.get(&title_key).copied()
+                }
+            });
+
+        if let Some(src) = match_ref {
+            if track.duration_sec == 0 && src.duration_sec > 0 {
+                track.duration_sec = src.duration_sec;
+            }
+            if track.thumbnail_url.is_none() && src.thumbnail_url.is_some() {
+                track.thumbnail_url = src.thumbnail_url.clone();
+            }
+            if track.album.is_empty() && !src.album.is_empty() {
+                track.album = src.album.clone();
+            }
+        }
+    }
+}
+
 fn build_curated_radio_mix(
     parsed: RadioPanelParsed,
     artist_top_songs: Vec<YtmTrack>,
     same_album_tracks: Vec<YtmTrack>,
 ) -> Vec<YtmTrack> {
     let mut meta_by_vid: HashMap<String, (u64, Option<String>)> = HashMap::new();
-    for cand in &parsed.verified {
-        meta_by_vid.insert(
-            cand.track.video_id.clone(),
-            (cand.track.duration_sec, cand.track.thumbnail_url.clone()),
-        );
+    let mut meta_by_title: HashMap<String, (u64, Option<String>)> = HashMap::new();
+    let mut register_meta = |t: &YtmTrack| {
+        if t.duration_sec == 0 && t.thumbnail_url.is_none() {
+            return;
+        }
+        if !t.video_id.is_empty() {
+            meta_by_vid
+                .entry(t.video_id.clone())
+                .and_modify(|(dur, thumb)| {
+                    if *dur == 0 && t.duration_sec > 0 {
+                        *dur = t.duration_sec;
+                    }
+                    if thumb.is_none() && t.thumbnail_url.is_some() {
+                        *thumb = t.thumbnail_url.clone();
+                    }
+                })
+                .or_insert((t.duration_sec, t.thumbnail_url.clone()));
+        }
+        let key = normalize_title_key(&t.title);
+        if !key.is_empty() {
+            meta_by_title
+                .entry(key)
+                .and_modify(|(dur, thumb)| {
+                    if *dur == 0 && t.duration_sec > 0 {
+                        *dur = t.duration_sec;
+                    }
+                    if thumb.is_none() && t.thumbnail_url.is_some() {
+                        *thumb = t.thumbnail_url.clone();
+                    }
+                })
+                .or_insert((t.duration_sec, t.thumbnail_url.clone()));
+        }
+    };
+
+    for cand in parsed.verified.iter().chain(parsed.fallback.iter()) {
+        register_meta(&cand.track);
+    }
+    for alb in &same_album_tracks {
+        register_meta(alb);
     }
 
     let enrich = |mut track: YtmTrack| -> YtmTrack {
@@ -2982,6 +3119,19 @@ fn build_curated_radio_mix(
             }
             if track.thumbnail_url.is_none() && thumb.is_some() {
                 track.thumbnail_url = thumb.clone();
+            }
+        }
+        if track.duration_sec == 0 || track.thumbnail_url.is_none() {
+            let key = normalize_title_key(&track.title);
+            if !key.is_empty() {
+                if let Some((dur, thumb)) = meta_by_title.get(&key) {
+                    if track.duration_sec == 0 && *dur > 0 {
+                        track.duration_sec = *dur;
+                    }
+                    if track.thumbnail_url.is_none() && thumb.is_some() {
+                        track.thumbnail_url = thumb.clone();
+                    }
+                }
             }
         }
         track
@@ -3250,6 +3400,7 @@ async fn fetch_artist_top_songs(app: &AppHandle, artist_browse_id: &str) -> Vec<
         {
             let mut more_items = Vec::new();
             collect_keyed_objects(&more_val, "musicResponsiveListItemRenderer", &mut more_items);
+            let mut more_tracks = Vec::new();
             for renderer in more_items {
                 let Some(mut track) = parse_list_item_track(renderer, "Mix automático") else {
                     continue;
@@ -3261,6 +3412,12 @@ async fn fetch_artist_top_songs(app: &AppHandle, artist_browse_id: &str) -> Vec<
                 {
                     track.album.clear();
                 }
+                more_tracks.push(track);
+            }
+
+            backfill_track_durations(&mut tracks, &more_tracks);
+
+            for track in more_tracks {
                 if seen_vids.insert(track.video_id.clone()) {
                     tracks.push(track);
                     if tracks.len() >= 30 {
@@ -6473,5 +6630,67 @@ mod tests {
             }
         });
         assert_eq!(extract_playlist_tracks_continuation(&section_only), None);
+    }
+
+    #[test]
+    fn backfills_missing_durations_in_artist_top_and_radio_mix() {
+        let mut top = vec![
+            YtmTrack {
+                id: "vid_dtmf".to_string(),
+                video_id: "vid_dtmf".to_string(),
+                title: "DtMF".to_string(),
+                artist: "Bad Bunny".to_string(),
+                album: String::new(),
+                duration_sec: 0,
+                thumbnail_url: None,
+                playlist_name: "Mix".to_string(),
+                artist_browse_id: None,
+                album_browse_id: None,
+            },
+            YtmTrack {
+                id: "vid_baile_alt".to_string(),
+                video_id: "vid_baile_alt".to_string(),
+                title: "BAILE INoLVIDABLE".to_string(),
+                artist: "Bad Bunny".to_string(),
+                album: String::new(),
+                duration_sec: 0,
+                thumbnail_url: None,
+                playlist_name: "Mix".to_string(),
+                artist_browse_id: None,
+                album_browse_id: None,
+            },
+        ];
+
+        let catalog = vec![
+            YtmTrack {
+                id: "vid_dtmf".to_string(),
+                video_id: "vid_dtmf".to_string(),
+                title: "DtMF".to_string(),
+                artist: "Bad Bunny".to_string(),
+                album: "DeBÍ TiRAR MáS FOToS".to_string(),
+                duration_sec: 237,
+                thumbnail_url: Some("https://img/dtmf.jpg".to_string()),
+                playlist_name: "Mix".to_string(),
+                artist_browse_id: None,
+                album_browse_id: None,
+            },
+            YtmTrack {
+                id: "vid_baile_official".to_string(),
+                video_id: "vid_baile_official".to_string(),
+                title: "BAILE INoLVIDABLE (Video Oficial)".to_string(),
+                artist: "Bad Bunny".to_string(),
+                album: "DeBÍ TiRAR MáS FOToS".to_string(),
+                duration_sec: 367,
+                thumbnail_url: Some("https://img/baile.jpg".to_string()),
+                playlist_name: "Mix".to_string(),
+                artist_browse_id: None,
+                album_browse_id: None,
+            },
+        ];
+
+        backfill_track_durations(&mut top, &catalog);
+        assert_eq!(top[0].duration_sec, 237);
+        assert_eq!(top[0].album, "DeBÍ TiRAR MáS FOToS");
+        assert_eq!(top[1].duration_sec, 367);
     }
 }
