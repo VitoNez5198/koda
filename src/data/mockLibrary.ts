@@ -266,3 +266,11 @@ export function formatTime(seconds: number): string {
   const secs = safe % 60;
   return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
+
+export function getTrackLikeKey(track: Track): string {
+  return track.videoId || track.id;
+}
+
+export function isTrackLiked(likedSet: Set<string>, track: Track): boolean {
+  return likedSet.has(getTrackLikeKey(track)) || likedSet.has(track.id);
+}

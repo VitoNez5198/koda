@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { LyricLine, PlaylistItem, Track, formatTime } from "../data/mockLibrary";
+import { LyricLine, PlaylistItem, Track, formatTime, isTrackLiked } from "../data/mockLibrary";
 import { YtmTrackInfo } from "../services/ytmusic";
 import {
   handleLiquidPointerLeave,
@@ -24,6 +24,7 @@ interface ExpandedPlayerViewProps {
   activePlaylist: PlaylistItem | null;
   playlists: PlaylistItem[];
   playlistLoading: boolean;
+  likedSet: Set<string>;
   activeMenuTrackId: string | null;
   fullscreenOpen: boolean;
   qualityLabel: string;
@@ -42,6 +43,7 @@ interface ExpandedPlayerViewProps {
   onSelectPlaylistTrack: (track: Track, contextTracks: Track[], index?: number) => void;
   onSelectPlaylist: (item: PlaylistItem) => void;
   onClearQueue: () => void;
+  onToggleLike: (track: Track) => void;
   onOpenTrackMenu: (
     event: React.MouseEvent,
     track: Track,
@@ -65,6 +67,7 @@ export function ExpandedPlayerView({
   activePlaylist,
   playlists,
   playlistLoading,
+  likedSet,
   activeMenuTrackId,
   fullscreenOpen,
   qualityLabel,
@@ -83,6 +86,7 @@ export function ExpandedPlayerView({
   onSelectPlaylistTrack,
   onSelectPlaylist,
   onClearQueue,
+  onToggleLike,
   onOpenTrackMenu,
 }: ExpandedPlayerViewProps) {
   const [activeTab, setActiveTab] = useState<ExpandedTab>("queue");
@@ -226,6 +230,28 @@ export function ExpandedPlayerView({
             </div>
 
             <div className="track-row__actions">
+              {(() => {
+                const liked = isTrackLiked(likedSet, track);
+                return (
+                  <button
+                    type="button"
+                    className={`track-like-btn ${liked ? "track-like-btn--active" : ""}`}
+                    aria-label={liked ? `Quitar ${track.title} de Me gusta` : `Guardar ${track.title} en Me gusta`}
+                    title={liked ? "Quitar de Me gusta" : "Guardar en Me gusta"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleLike(track);
+                    }}
+                  >
+                    <span
+                      className={`material-symbol ${liked ? "material-symbol--filled" : ""}`}
+                      style={{ fontSize: 17 }}
+                    >
+                      favorite
+                    </span>
+                  </button>
+                );
+              })()}
               {track.durationSec > 0 && (
                 <span className="track-row__duration">
                   {formatTime(track.durationSec)}

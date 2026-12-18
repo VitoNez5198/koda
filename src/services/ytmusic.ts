@@ -308,6 +308,13 @@ export async function getYtmPlaylistTracks(
   return invoke<YtmPlaylistDetail>("get_ytm_playlist_tracks", { browseId });
 }
 
+export async function setYtmLikeStatus(
+  videoId: string,
+  liked: boolean,
+): Promise<void> {
+  return invoke<void>("set_ytm_like_status", { videoId, liked });
+}
+
 export async function searchYtm(
   query: string,
   filter: SearchFilter = "all",

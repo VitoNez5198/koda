@@ -43,6 +43,7 @@ pub fn run() {
             ytmusic::get_ytm_library,
             ytmusic::get_ytm_home,
             ytmusic::get_ytm_playlist_tracks,
+            ytmusic::set_ytm_like_status,
             ytmusic::search_ytm,
             ytmusic::search_ytm_more,
             ytmusic::resolve_audio_stream,

@@ -7,6 +7,7 @@ import {
   Track,
   formatPlaylistSubtitle,
   formatTime,
+  isTrackLiked,
 } from "../data/mockLibrary";
 import { HomeShelf, HomeShelfItem } from "../services/ytmusic";
 
@@ -21,6 +22,7 @@ interface HomeViewProps {
   playlistTracks: Track[];
   playlistLoading: boolean;
   likedCount: number;
+  likedSet: Set<string>;
   connected: boolean;
   activeMenuTrackId: string | null;
   activeMenuBrowseId?: string | null;
@@ -33,6 +35,7 @@ interface HomeViewProps {
   onPlayShelfTracks: (tracks: Track[]) => void;
   onSelectQuickItem: (item: PlaylistItem) => void;
   onOpenArtist?: (browseId: string | undefined, name: string) => void;
+  onToggleLike: (track: Track) => void;
   onOpenTrackMenu: (
     event: React.MouseEvent,
     track: Track,
@@ -47,11 +50,13 @@ function TrackListRow({
   track,
   index,
   isActive,
+  isLiked,
   isMenuOpen,
   playlist,
   thumbFailed,
   onThumbError,
   onPlay,
+  onToggleLike,
   onOpenMenu,
   onPrefetch,
   onCancelPrefetch,
@@ -59,11 +64,13 @@ function TrackListRow({
   track: Track;
   index: number;
   isActive: boolean;
+  isLiked: boolean;
   isMenuOpen: boolean;
   playlist: PlaylistItem | null;
   thumbFailed: boolean;
   onThumbError: () => void;
   onPlay: (track: Track) => void;
+  onToggleLike: (track: Track) => void;
   onOpenMenu: (
     event: React.MouseEvent,
     track: Track,
@@ -130,6 +137,23 @@ function TrackListRow({
             graphic_eq
           </span>
         </span>
+        <button
+          type="button"
+          className={`track-like-btn ${isLiked ? "track-like-btn--active" : ""}`}
+          aria-label={isLiked ? `Quitar ${track.title} de Me gusta` : `Guardar ${track.title} en Me gusta`}
+          title={isLiked ? "Quitar de Me gusta" : "Guardar en Me gusta"}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleLike(track);
+          }}
+        >
+          <span
+            className={`material-symbol ${isLiked ? "material-symbol--filled" : ""}`}
+            style={{ fontSize: 17 }}
+          >
+            favorite
+          </span>
+        </button>
         {track.durationSec > 0 && (
           <span className="track-row__duration">{formatTime(track.durationSec)}</span>
         )}
@@ -533,6 +557,7 @@ export function HomeView({
   playlistTracks,
   playlistLoading,
   likedCount,
+  likedSet,
   connected,
   activeMenuTrackId,
   activeMenuBrowseId = null,
@@ -545,6 +570,7 @@ export function HomeView({
   onPlayShelfTracks,
   onSelectQuickItem,
   onOpenArtist,
+  onToggleLike,
   onOpenTrackMenu,
   onOpenCardMenu,
   onPrefetchTrack,
@@ -686,11 +712,13 @@ export function HomeView({
                     track={track}
                     index={idx}
                     isActive={track.id === currentTrackId}
+                    isLiked={isTrackLiked(likedSet, track)}
                     isMenuOpen={track.id === activeMenuTrackId}
                     playlist={selectedPlaylist}
                     thumbFailed={Boolean(failedThumbs[tKey])}
                     onThumbError={() => markThumbFailed(tKey)}
                     onPlay={(t) => onPlayTrack(t, playlistTracks, idx)}
+                    onToggleLike={onToggleLike}
                     onOpenMenu={onOpenTrackMenu}
                     onPrefetch={onPrefetchTrack}
                     onCancelPrefetch={onCancelPrefetch}
@@ -921,11 +949,13 @@ export function HomeView({
                 track={track}
                 index={idx}
                 isActive={track.id === currentTrackId}
+                isLiked={isTrackLiked(likedSet, track)}
                 isMenuOpen={track.id === activeMenuTrackId}
                 playlist={null}
                 thumbFailed={Boolean(failedThumbs[rKey])}
                 onThumbError={() => markThumbFailed(rKey)}
                 onPlay={(t) => onPlayTrack(t, [t], 0)}
+                onToggleLike={onToggleLike}
                 onOpenMenu={onOpenTrackMenu}
                 onPrefetch={onPrefetchTrack}
                 onCancelPrefetch={onCancelPrefetch}

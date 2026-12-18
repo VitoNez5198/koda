@@ -1263,7 +1263,8 @@ input:focus-visible {
   color: var(--accent);
 }
 
-.track-more-btn {
+.track-more-btn,
+.track-like-btn {
   width: 28px;
   height: 28px;
   border-radius: 9999px;
@@ -1272,7 +1273,8 @@ input:focus-visible {
   justify-content: center;
   color: var(--text-secondary);
   opacity: 0;
-  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+  flex-shrink: 0;
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
 }
 
 .track-row:hover .track-more-btn,
@@ -1281,13 +1283,28 @@ input:focus-visible {
 .queue-item:hover .track-more-btn,
 .queue-item:focus-within .track-more-btn,
 .queue-item--menu-open .track-more-btn,
-.track-more-btn:focus-visible {
+.track-more-btn:focus-visible,
+.track-row:hover .track-like-btn,
+.track-row:focus-within .track-like-btn,
+.track-row--menu-open .track-like-btn,
+.track-like-btn--active,
+.track-like-btn:focus-visible {
   opacity: 1;
 }
 
-.track-more-btn:hover {
+.track-more-btn:hover,
+.track-like-btn:hover {
   background: rgba(255, 255, 255, 0.12);
   color: var(--text-primary);
+}
+
+.track-like-btn--active,
+.track-like-btn--active:hover {
+  color: var(--accent);
+}
+
+.track-like-btn:active {
+  transform: scale(0.92);
 }
 
 /* Vista de Playlist seleccionada */
@@ -3857,7 +3874,10 @@ input:focus-visible {
 
 .expanded-queue-row:hover .track-more-btn,
 .expanded-queue-row:focus-within .track-more-btn,
-.expanded-queue-row.track-row--menu-open .track-more-btn {
+.expanded-queue-row.track-row--menu-open .track-more-btn,
+.expanded-queue-row:hover .track-like-btn,
+.expanded-queue-row:focus-within .track-like-btn,
+.expanded-queue-row.track-row--menu-open .track-like-btn {
   opacity: 1;
 }
 
@@ -4862,7 +4882,7 @@ input:focus-visible {
 
 .artist-song-row {
   display: grid;
-  grid-template-columns: 26px 42px minmax(140px, 1.3fr) minmax(140px, 0.85fr) minmax(120px, 1fr) 88px;
+  grid-template-columns: 26px 42px minmax(140px, 1.3fr) minmax(140px, 0.85fr) minmax(120px, 1fr) 124px;
   align-items: center;
   gap: 12px;
   padding: 8px 12px;
@@ -4910,7 +4930,10 @@ input:focus-visible {
 }
 
 .artist-song-row:hover .track-more-btn,
-.artist-song-row.track-row--menu-open .track-more-btn {
+.artist-song-row.track-row--menu-open .track-more-btn,
+.artist-song-row:hover .track-like-btn,
+.artist-song-row:focus-within .track-like-btn,
+.artist-song-row.track-row--menu-open .track-like-btn {
   opacity: 1;
 }
 
@@ -5003,7 +5026,7 @@ input:focus-visible {
 
 @media (max-width: 980px) {
   .artist-song-row {
-    grid-template-columns: 22px 40px minmax(120px, 1fr) 88px;
+    grid-template-columns: 22px 40px minmax(120px, 1fr) 116px;
   }
 
   .artist-song-row__plays,

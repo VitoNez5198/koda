@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CoverPlaceholder } from "./CoverPlaceholder";
-import { PlaylistItem, Track, formatTime } from "../data/mockLibrary";
+import { PlaylistItem, Track, formatTime, isTrackLiked } from "../data/mockLibrary";
 import {
   YtmArtistCardDto,
   YtmArtistPageDto,
@@ -22,12 +22,14 @@ interface ArtistViewProps {
   loading: boolean;
   error: string | null;
   currentTrackId: string;
+  likedSet: Set<string>;
   activeMenuTrackId: string | null;
   activeMenuBrowseId?: string | null;
   onPlayTrack: (track: Track, contextTracks?: Track[], index?: number) => void;
   onShuffleArtist: (tracks: Track[]) => void;
   onStartArtistMix: (seedTrack: Track) => void;
   onOpenBrowseItem: (item: PlaylistItem) => void;
+  onToggleLike: (track: Track) => void;
   onOpenTrackMenu: (event: React.MouseEvent, track: Track) => void;
   onOpenCardMenu?: (event: React.MouseEvent, item: PlaylistItem) => void;
   onPrefetchTrack?: (track: Track) => void;
@@ -338,12 +340,14 @@ export function ArtistView({
   loading,
   error,
   currentTrackId,
+  likedSet,
   activeMenuTrackId,
   activeMenuBrowseId = null,
   onPlayTrack,
   onShuffleArtist,
   onStartArtistMix,
   onOpenBrowseItem,
+  onToggleLike,
   onOpenTrackMenu,
   onOpenCardMenu,
   onPrefetchTrack,
@@ -895,6 +899,28 @@ export function ArtistView({
                   </div>
 
                   <div className="track-row__actions">
+                    {(() => {
+                      const liked = isTrackLiked(likedSet, track);
+                      return (
+                        <button
+                          type="button"
+                          className={`track-like-btn ${liked ? "track-like-btn--active" : ""}`}
+                          aria-label={liked ? `Quitar ${track.title} de Me gusta` : `Guardar ${track.title} en Me gusta`}
+                          title={liked ? "Quitar de Me gusta" : "Guardar en Me gusta"}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleLike(track);
+                          }}
+                        >
+                          <span
+                            className={`material-symbol ${liked ? "material-symbol--filled" : ""}`}
+                            style={{ fontSize: 17 }}
+                          >
+                            favorite
+                          </span>
+                        </button>
+                      );
+                    })()}
                     {track.durationSec > 0 && (
                       <span className="track-row__duration">
                         {formatTime(track.durationSec)}

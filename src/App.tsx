@@ -32,7 +32,9 @@ import {
   Track,
   formatPlaylistSubtitle,
   getPlaylistShareUrl,
+  getTrackLikeKey,
   getTrackShareUrl,
+  isTrackLiked,
 } from "./data/mockLibrary";
 import {
   ACCENT_PRESETS,
@@ -71,6 +73,7 @@ import {
   resolveAudioStream,
   searchYtm,
   searchYtmMore,
+  setYtmLikeStatus,
 } from "./services/ytmusic";
 
 const GUEST_ACCOUNT: YtmAccount = {
@@ -430,7 +433,8 @@ export function App() {
   const [isMuted, setIsMuted] = useState<boolean>(() => bootSession?.isMuted ?? false);
   const [shuffle, setShuffle] = useState<boolean>(() => bootSession?.shuffle ?? false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>(() => bootSession?.repeat ?? "off");
-  const [likedIds, setLikedIds] = useState<string[]>(["nightcall"]);
+  const [likedIds, setLikedIds] = useState<string[]>([]);
+  const likedSet = useMemo(() => new Set(likedIds), [likedIds]);
 
   const [lyricsLines, setLyricsLines] = useState<LyricLine[]>(() =>
     bootSession ? [] : INITIAL_TRACKS[0].lyrics,
@@ -738,6 +742,20 @@ export function App() {
               );
             });
           }
+
+          void getYtmPlaylistTracks("VLLM")
+            .then((likesDetail) => {
+              const likedTracks = likesDetail.tracks.map(dtoToTrack);
+              const keys = Array.from(
+                new Set(likedTracks.map(getTrackLikeKey).filter(Boolean)),
+              );
+              setLikedIds(keys);
+              setYtmTracksByBrowseId((prev) => ({
+                ...prev,
+                VLLM: likedTracks,
+              }));
+            })
+            .catch(() => {});
         }
 
         if (homeRes.quickPicks.length > 0) {
@@ -904,6 +922,7 @@ export function App() {
           setQueueIndex(0);
           setCurrentTrack(INITIAL_TRACKS[0]);
           setLyricsLines([]);
+          setLikedIds([]);
           setYtmTracksByBrowseId({});
         }
       })
@@ -1949,6 +1968,7 @@ export function App() {
     setQueueIndex(0);
     setCurrentTrack(INITIAL_TRACKS[0]);
     setLyricsLines([]);
+    setLikedIds([]);
     setYtmTracksByBrowseId({});
 
     if (!isTauriRuntime() || !account.connected) {
@@ -2174,6 +2194,11 @@ export function App() {
         ...prev,
         [item.browseId!]: tracks,
       }));
+      if (item.browseId === "VLLM" || detail.browseId === "VLLM") {
+        setLikedIds(
+          Array.from(new Set(tracks.map(getTrackLikeKey).filter(Boolean))),
+        );
+      }
       setYtmMetaByBrowseId((prev) => ({
         ...prev,
         [item.browseId!]: {
@@ -2415,11 +2440,50 @@ export function App() {
   };
 
   const handleToggleLike = (track: Track = currentTrack) => {
-    const exists = likedIds.includes(track.id);
-    setLikedIds((prev) =>
-      exists ? prev.filter((id) => id !== track.id) : [...prev, track.id],
-    );
+    const key = getTrackLikeKey(track);
+    if (!key) return;
+    const exists = isTrackLiked(likedSet, track);
+    const prevLikedSnapshot = likedIds;
+    const prevVllmSnapshot = ytmTracksByBrowseId.VLLM;
+
+    setLikedIds((prev) => {
+      if (exists) {
+        return prev.filter((id) => id !== key && id !== track.id);
+      }
+      return prev.includes(key) ? prev : [key, ...prev];
+    });
+
+    setYtmTracksByBrowseId((prev) => {
+      const curr = prev.VLLM;
+      if (!curr) return prev;
+      if (exists) {
+        return {
+          ...prev,
+          VLLM: curr.filter((t) => getTrackLikeKey(t) !== key && t.id !== track.id),
+        };
+      }
+      const alreadyThere = curr.some(
+        (t) => getTrackLikeKey(t) === key || t.id === track.id,
+      );
+      return alreadyThere ? prev : { ...prev, VLLM: [track, ...curr] };
+    });
+
     showToast(exists ? "Quitada de Tus Me Gusta" : "Guardada en Tus Me Gusta");
+
+    if (account.connected && track.videoId && isTauriRuntime()) {
+      void setYtmLikeStatus(track.videoId, !exists).catch(() => {
+        setLikedIds(prevLikedSnapshot);
+        setYtmTracksByBrowseId((prev) => {
+          if (prevVllmSnapshot === undefined) {
+            const copy = { ...prev };
+            delete copy.VLLM;
+            return copy;
+          }
+          return { ...prev, VLLM: prevVllmSnapshot };
+        });
+        showToast("No se pudo actualizar Me gusta en YouTube Music");
+      });
+    }
   };
 
   const handlePlayNext = (track: Track) => {
@@ -3314,6 +3378,7 @@ export function App() {
             activePlaylist={selectedPlaylist}
             playlists={playlists}
             playlistLoading={playlistLoading}
+            likedSet={likedSet}
             activeMenuTrackId={activeMenuTrackId}
             fullscreenOpen={lyricsFullscreenOpen}
             qualityLabel={qualityLabel}
@@ -3339,6 +3404,7 @@ export function App() {
             }
             onSelectPlaylist={(item) => void openPlaylistOrBrowseItem(item, false)}
             onClearQueue={handleClearQueue}
+            onToggleLike={handleToggleLike}
             onOpenTrackMenu={openTrackMenu}
           />
         ) : (
@@ -3355,6 +3421,7 @@ export function App() {
                 onLoadMore={() => void handleLoadMoreSearch()}
                 error={searchError}
                 currentTrackId={currentTrack.id}
+                likedSet={likedSet}
                 activeMenuTrackId={activeMenuTrackId}
                 activeMenuBrowseId={
                   playlistContextMenu?.source === "card"
@@ -3373,6 +3440,7 @@ export function App() {
                 }
                 onOpenBrowseItem={(item) => void openPlaylistOrBrowseItem(item, false)}
                 onPlayBrowseItem={(item) => void openPlaylistOrBrowseItem(item, true)}
+                onToggleLike={handleToggleLike}
                 onOpenTrackMenu={(e, track) => openTrackMenu(e, track, null, false)}
                 onOpenCardMenu={(e, item) => openPlaylistMenu(e, item, false, "card")}
                 onPrefetchTrack={schedulePrefetchTrack}
@@ -3386,6 +3454,7 @@ export function App() {
                 loading={artistLoading}
                 error={artistError}
                 currentTrackId={currentTrack.id}
+                likedSet={likedSet}
                 activeMenuTrackId={activeMenuTrackId}
                 activeMenuBrowseId={
                   playlistContextMenu?.source === "card"
@@ -3423,6 +3492,7 @@ export function App() {
                   })
                 }
                 onOpenBrowseItem={(item) => void openPlaylistOrBrowseItem(item, false)}
+                onToggleLike={handleToggleLike}
                 onOpenTrackMenu={(e, track) => openTrackMenu(e, track, null, false)}
                 onOpenCardMenu={(e, item) => openPlaylistMenu(e, item, false, "card")}
                 onPrefetchTrack={schedulePrefetchTrack}
@@ -3440,6 +3510,7 @@ export function App() {
                 playlistTracks={playlistTracks}
                 playlistLoading={playlistLoading}
                 likedCount={likedIds.length}
+                likedSet={likedSet}
                 connected={account.connected}
                 activeMenuTrackId={activeMenuTrackId}
                 activeMenuBrowseId={
@@ -3493,6 +3564,7 @@ export function App() {
                   setSearchFilter("artists");
                   setSearchQuery(name.split(",")[0]?.trim() || name);
                 }}
+                onToggleLike={handleToggleLike}
                 onOpenTrackMenu={(e, track, playlist) =>
                   openTrackMenu(e, track, playlist, false)
                 }
@@ -3505,7 +3577,7 @@ export function App() {
             <NowPlayingPanel
               currentTrack={currentTrack}
               currentTimeSec={currentTimeSec}
-              isLiked={likedIds.includes(currentTrack.id)}
+              isLiked={isTrackLiked(likedSet, currentTrack)}
               onToggleLike={() => handleToggleLike(currentTrack)}
               lyrics={lyricsLines}
               lyricsSynced={lyricsSynced}
@@ -3538,7 +3610,7 @@ export function App() {
         isMuted={isMuted}
         shuffle={shuffle}
         repeatMode={repeatMode}
-        isLiked={likedIds.includes(currentTrack.id)}
+        isLiked={isTrackLiked(likedSet, currentTrack)}
         expandedPlayerOpen={expandedPlayerOpen}
         onTogglePlay={handleTogglePlay}
         onPrev={handlePrev}
@@ -3569,7 +3641,7 @@ export function App() {
           audioLoading={audioLoading}
           currentTimeSec={currentTimeSec}
           durationSec={audioDurationSec}
-          isLiked={likedIds.includes(currentTrack.id)}
+          isLiked={isTrackLiked(likedSet, currentTrack)}
           lyrics={lyricsLines}
           lyricsSynced={lyricsSynced}
           lyricsSource={lyricsSource}
@@ -3605,7 +3677,7 @@ export function App() {
         <TrackContextMenu
           track={contextMenu.track}
           position={{ x: contextMenu.x, y: contextMenu.y }}
-          isLiked={likedIds.includes(contextMenu.track.id)}
+          isLiked={isTrackLiked(likedSet, contextMenu.track)}
           playlists={playlists}
           currentPlaylist={contextMenu.playlist}
           inQueueContext={contextMenu.inQueue}

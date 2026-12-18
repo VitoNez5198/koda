@@ -1692,6 +1692,31 @@ pub async fn get_ytm_playlist_tracks(
     })
 }
 
+#[tauri::command]
+pub async fn set_ytm_like_status(
+    app: AppHandle,
+    video_id: String,
+    liked: bool,
+) -> Result<(), String> {
+    let trimmed = video_id.trim();
+    if trimmed.is_empty() {
+        return Err("Esta pista no tiene identificador de YouTube".to_string());
+    }
+    if auth::load_session(&app).is_none() {
+        return Err("Inicia sesión con Google para guardar en Me gusta".to_string());
+    }
+
+    let endpoint = if liked { "like/like" } else { "like/removelike" };
+    let payload = json!({
+        "target": {
+            "videoId": trimmed
+        }
+    });
+
+    innertube_post(&app, endpoint, payload).await?;
+    Ok(())
+}
+
 fn parse_top_result(card: &Value) -> Option<YtmTopResult> {
     let title = card.get("title").and_then(extract_runs_text)?;
     let subtitle = card
