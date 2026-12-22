@@ -33,6 +33,7 @@ interface PlaylistContextMenuProps {
   onToggleLibrary?: (item: PlaylistItem) => void;
   onChangeSort: (sort: LibrarySort) => void;
   onSharePlaylist: (item: PlaylistItem) => void;
+  onEditPlaylist?: (item: PlaylistItem) => void;
   onDeleteLocalPlaylist: (item: PlaylistItem) => void;
   onCreatePlaylist: () => void;
   onSyncLibrary: () => void;
@@ -56,6 +57,7 @@ export function PlaylistContextMenu({
   onToggleLibrary,
   onChangeSort,
   onSharePlaylist,
+  onEditPlaylist,
   onDeleteLocalPlaylist,
   onCreatePlaylist,
   onSyncLibrary,
@@ -280,17 +282,19 @@ export function PlaylistContextMenu({
             <span>Reproducir</span>
           </button>
 
-          <button
-            type="button"
-            role="menuitem"
-            className="menu-item"
-            onClick={() => runAndClose(() => onAddPlaylistToQueue(playlist))}
-          >
-            <span className="material-symbol" style={{ fontSize: 18 }}>
-              queue_music
-            </span>
-            <span>Añadir a la cola</span>
-          </button>
+          {playlist.category !== "artist" && (
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              onClick={() => runAndClose(() => onAddPlaylistToQueue(playlist))}
+            >
+              <span className="material-symbol" style={{ fontSize: 18 }}>
+                queue_music
+              </span>
+              <span>Añadir a la cola</span>
+            </button>
+          )}
 
           {!playlist.pinnedLikes && (
             <button
@@ -348,39 +352,47 @@ export function PlaylistContextMenu({
             )}
           </div>
 
-          {(playlist.browseId || canRemoveFromLibrary || (!playlist.browseId && !playlist.pinnedLikes)) && (
-            <>
-              <div className="context-menu__divider" />
+          {(() => {
+            const isEditableOwned =
+              !playlist.pinnedLikes &&
+              playlist.category === "playlist" &&
+              (Boolean(playlist.editable) || !playlist.browseId);
+            if (!playlist.browseId && !canRemoveFromLibrary && !isEditableOwned) {
+              return null;
+            }
+            return (
+              <>
+                <div className="context-menu__divider" />
 
-              {playlist.browseId && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="menu-item"
-                  onClick={() => runAndClose(() => onSharePlaylist(playlist))}
-                >
-                  <span className="material-symbol" style={{ fontSize: 18 }}>
-                    share
-                  </span>
-                  <span>Compartir</span>
-                </button>
-              )}
+                {isEditableOwned && onEditPlaylist && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item"
+                    onClick={() => runAndClose(() => onEditPlaylist(playlist))}
+                  >
+                    <span className="material-symbol" style={{ fontSize: 18 }}>
+                      edit
+                    </span>
+                    <span>Editar playlist</span>
+                  </button>
+                )}
 
-              {canRemoveFromLibrary ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="menu-item menu-item--danger"
-                  onClick={() => runAndClose(() => onToggleLibrary?.(playlist))}
-                >
-                  <span className="material-symbol" style={{ fontSize: 18 }}>
-                    bookmark_remove
-                  </span>
-                  <span>Quitar de Tu Biblioteca</span>
-                </button>
-              ) : (
-                !playlist.browseId &&
-                !playlist.pinnedLikes && (
+                {playlist.browseId && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="menu-item"
+                    onClick={() => runAndClose(() => onSharePlaylist(playlist))}
+                  >
+                    <span className="material-symbol" style={{ fontSize: 18 }}>
+                      share
+                    </span>
+                    <span>Compartir</span>
+                  </button>
+                )}
+
+                {isEditableOwned ? (
                   <button
                     type="button"
                     role="menuitem"
@@ -392,10 +404,24 @@ export function PlaylistContextMenu({
                     </span>
                     <span>Eliminar playlist</span>
                   </button>
-                )
-              )}
-            </>
-          )}
+                ) : (
+                  canRemoveFromLibrary && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="menu-item menu-item--danger"
+                      onClick={() => runAndClose(() => onToggleLibrary?.(playlist))}
+                    >
+                      <span className="material-symbol" style={{ fontSize: 18 }}>
+                        bookmark_remove
+                      </span>
+                      <span>Quitar de Tu Biblioteca</span>
+                    </button>
+                  )
+                )}
+              </>
+            );
+          })()}
         </>
       ) : (
         <>

@@ -4,6 +4,7 @@ import { CoverPlaceholder } from "./CoverPlaceholder";
 import {
   MixCard,
   PlaylistItem,
+  PlaylistPrivacy,
   Track,
   formatPlaylistSubtitle,
   formatTime,
@@ -21,6 +22,8 @@ interface HomeViewProps {
   selectedPlaylist: PlaylistItem | null;
   playlistTracks: Track[];
   playlistLoading: boolean;
+  shuffle?: boolean;
+  onShufflePlaylist?: (tracks: Track[]) => void;
   likedCount: number;
   likedSet: Set<string>;
   connected: boolean;
@@ -30,12 +33,32 @@ interface HomeViewProps {
   onBackToHome: () => void;
   onOpenShelf: (shelf: HomeShelf | null) => void;
   onPlayTrack: (track: Track, contextTracks?: Track[], index?: number) => void;
+  onPreviewTrack?: (track: Track) => void;
   onPlayMix: (mix?: MixCard) => void;
   onOpenBrowseItem: (item: PlaylistItem) => void;
   onPlayShelfTracks: (tracks: Track[]) => void;
   onSelectQuickItem: (item: PlaylistItem) => void;
   onOpenArtist?: (browseId: string | undefined, name: string) => void;
   onToggleLike: (track: Track) => void;
+  onEditPlaylist?: (item: PlaylistItem) => void;
+  playlistEditMode?: boolean;
+  playlistSaving?: boolean;
+  onTogglePlaylistEditMode?: (next: boolean) => void;
+  onSavePlaylistInline?: (
+    playlist: PlaylistItem,
+    patch: { title: string; description: string; privacyStatus?: PlaylistPrivacy },
+  ) => Promise<void> | void;
+  onDeletePlaylist?: (playlist: PlaylistItem) => void;
+  onRemoveTrackFromPlaylist?: (track: Track, playlist: PlaylistItem) => void;
+  onReorderPlaylistTracks?: (
+    playlist: PlaylistItem,
+    fromIndex: number,
+    toIndex: number,
+  ) => void;
+  playlistRecommendations?: Track[];
+  playlistRecsLoading?: boolean;
+  onRefreshPlaylistRecommendations?: () => void;
+  onAddRecommendedTrack?: (track: Track, playlist: PlaylistItem) => void;
   onOpenTrackMenu: (
     event: React.MouseEvent,
     track: Track,
@@ -46,6 +69,24 @@ interface HomeViewProps {
   onCancelPrefetch?: () => void;
 }
 
+interface TrackDragState {
+  fromIndex: number;
+  overIndex: number;
+  position: "before" | "after";
+  track: Track;
+  pointerY: number;
+  offsetY: number;
+  left: number;
+  width: number;
+  height: number;
+}
+
+const INLINE_PRIVACY_OPTIONS: { id: PlaylistPrivacy; label: string }[] = [
+  { id: "PRIVATE", label: "Privada" },
+  { id: "UNLISTED", label: "No listada" },
+  { id: "PUBLIC", label: "Pública" },
+];
+
 function TrackListRow({
   track,
   index,
@@ -54,6 +95,11 @@ function TrackListRow({
   isMenuOpen,
   playlist,
   thumbFailed,
+  editMode = false,
+  isDragging = false,
+  dropPosition = null,
+  onStartDrag,
+  onRemove,
   onThumbError,
   onPlay,
   onToggleLike,
@@ -68,6 +114,11 @@ function TrackListRow({
   isMenuOpen: boolean;
   playlist: PlaylistItem | null;
   thumbFailed: boolean;
+  editMode?: boolean;
+  isDragging?: boolean;
+  dropPosition?: "before" | "after" | null;
+  onStartDrag?: (event: React.PointerEvent<HTMLButtonElement>, index: number) => void;
+  onRemove?: (track: Track) => void;
   onThumbError: () => void;
   onPlay: (track: Track) => void;
   onToggleLike: (track: Track) => void;
@@ -90,8 +141,15 @@ function TrackListRow({
     <div
       role="button"
       tabIndex={0}
+      data-playlist-row-index={editMode ? index : undefined}
       className={`track-row ${isActive ? "track-row--active" : ""} ${
         isMenuOpen ? "track-row--menu-open" : ""
+      } ${isDragging ? "track-row--dragging" : ""} ${
+        dropPosition === "before"
+          ? "track-row--drop-before"
+          : dropPosition === "after"
+            ? "track-row--drop-after"
+            : ""
       }`}
       onClick={() => onPlay(track)}
       onMouseDown={() => onPrefetch?.(track)}
@@ -105,7 +163,23 @@ function TrackListRow({
       }}
     >
       <div className="track-row__left">
-        <span className="track-row__index">{index + 1}</span>
+        {editMode && onStartDrag ? (
+          <button
+            type="button"
+            className="track-drag-handle"
+            aria-label={`Reordenar ${track.title}`}
+            title="Arrastrar para reordenar"
+            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => onStartDrag(e, index)}
+          >
+            <span className="material-symbol" style={{ fontSize: 18 }}>
+              drag_indicator
+            </span>
+          </button>
+        ) : (
+          <span className="track-row__index">{index + 1}</span>
+        )}
         <div
           className="track-row__thumb"
           style={{ background: track.coverGradient }}
@@ -137,40 +211,59 @@ function TrackListRow({
             graphic_eq
           </span>
         </span>
-        <button
-          type="button"
-          className={`track-like-btn ${isLiked ? "track-like-btn--active" : ""}`}
-          aria-label={isLiked ? `Quitar ${track.title} de Me gusta` : `Guardar ${track.title} en Me gusta`}
-          title={isLiked ? "Quitar de Me gusta" : "Guardar en Me gusta"}
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleLike(track);
-          }}
-        >
-          <span
-            className={`material-symbol ${isLiked ? "material-symbol--filled" : ""}`}
-            style={{ fontSize: 17 }}
+        {!editMode && (
+          <button
+            type="button"
+            className={`track-like-btn ${isLiked ? "track-like-btn--active" : ""}`}
+            aria-label={isLiked ? `Quitar ${track.title} de Me gusta` : `Guardar ${track.title} en Me gusta`}
+            title={isLiked ? "Quitar de Me gusta" : "Guardar en Me gusta"}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleLike(track);
+            }}
           >
-            favorite
-          </span>
-        </button>
+            <span
+              className={`material-symbol ${isLiked ? "material-symbol--filled" : ""}`}
+              style={{ fontSize: 17 }}
+            >
+              favorite
+            </span>
+          </button>
+        )}
         <span className="track-row__duration">
           {track.durationSec > 0 ? formatTime(track.durationSec) : ""}
         </span>
-        <button
-          type="button"
-          className="track-more-btn"
-          aria-label={`Opciones para ${track.title}`}
-          title="Más opciones"
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpenMenu(e, track, playlist);
-          }}
-        >
-          <span className="material-symbol" style={{ fontSize: 18 }}>
-            more_horiz
-          </span>
-        </button>
+        {editMode && onRemove ? (
+          <button
+            type="button"
+            className="track-remove-btn"
+            aria-label={`Quitar ${track.title} de la playlist`}
+            title="Quitar de la playlist"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRemove(track);
+            }}
+          >
+            <span className="material-symbol" style={{ fontSize: 18 }}>
+              close
+            </span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="track-more-btn"
+            aria-label={`Opciones para ${track.title}`}
+            title="Más opciones"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenMenu(e, track, playlist);
+            }}
+          >
+            <span className="material-symbol" style={{ fontSize: 18 }}>
+              more_horiz
+            </span>
+          </button>
+        )}
       </div>
     </div>
   );
@@ -556,6 +649,8 @@ export function HomeView({
   selectedPlaylist,
   playlistTracks,
   playlistLoading,
+  shuffle = false,
+  onShufflePlaylist,
   likedCount,
   likedSet,
   connected,
@@ -565,12 +660,25 @@ export function HomeView({
   onBackToHome,
   onOpenShelf,
   onPlayTrack,
+  onPreviewTrack,
   onPlayMix,
   onOpenBrowseItem,
   onPlayShelfTracks,
   onSelectQuickItem,
   onOpenArtist,
   onToggleLike,
+  onEditPlaylist,
+  playlistEditMode = false,
+  playlistSaving = false,
+  onTogglePlaylistEditMode,
+  onSavePlaylistInline,
+  onDeletePlaylist,
+  onRemoveTrackFromPlaylist,
+  onReorderPlaylistTracks,
+  playlistRecommendations = [],
+  playlistRecsLoading = false,
+  onRefreshPlaylistRecommendations,
+  onAddRecommendedTrack,
   onOpenTrackMenu,
   onOpenCardMenu,
   onPrefetchTrack,
@@ -580,7 +688,158 @@ export function HomeView({
   const markThumbFailed = (key: string) =>
     setFailedThumbs((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
 
+  const [editTitle, setEditTitle] = useState("");
+  const [editDesc, setEditDesc] = useState("");
+  const [editPrivacy, setEditPrivacy] = useState<PlaylistPrivacy | "KEEP">("KEEP");
+  const [dragState, setDragState] = useState<TrackDragState | null>(null);
+  const dragStateRef = useRef<TrackDragState | null>(null);
+  dragStateRef.current = dragState;
+  const playlistListRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      document.body.classList.remove("is-dragging-tracks");
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!selectedPlaylist) return;
+    setEditTitle(selectedPlaylist.title);
+    setEditDesc(selectedPlaylist.description ?? "");
+    setEditPrivacy(selectedPlaylist.privacy ?? "KEEP");
+  }, [
+    selectedPlaylist?.id,
+    selectedPlaylist?.title,
+    selectedPlaylist?.description,
+    selectedPlaylist?.privacy,
+    playlistEditMode,
+  ]);
+
+  useEffect(() => {
+    if (!playlistEditMode) {
+      document.body.classList.remove("is-dragging-tracks");
+      setDragState(null);
+    }
+  }, [playlistEditMode, selectedPlaylist?.id]);
+
+  const startTrackDrag = (
+    event: React.PointerEvent<HTMLButtonElement>,
+    fromIndex: number,
+  ) => {
+    if (!selectedPlaylist || !onReorderPlaylistTracks || event.button !== 0) return;
+    const draggedTrack = playlistTracks[fromIndex];
+    if (!draggedTrack) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    const rowEl = event.currentTarget.closest<HTMLElement>(".track-row");
+    const rowRect = rowEl?.getBoundingClientRect();
+    const initial: TrackDragState = {
+      fromIndex,
+      overIndex: fromIndex,
+      position: "before",
+      track: draggedTrack,
+      pointerY: event.clientY,
+      offsetY: rowRect ? event.clientY - rowRect.top : 24,
+      left: rowRect ? rowRect.left : 280,
+      width: rowRect ? rowRect.width : 460,
+      height: rowRect ? rowRect.height : 56,
+    };
+    dragStateRef.current = initial;
+    setDragState(initial);
+    document.body.classList.add("is-dragging-tracks");
+
+    const handleMove = (moveEvent: PointerEvent) => {
+      const container = playlistListRef.current;
+      if (!container) return;
+
+      const scroller = container.closest<HTMLElement>(".center-pane");
+      if (scroller) {
+        const sRect = scroller.getBoundingClientRect();
+        const edge = 64;
+        if (moveEvent.clientY < sRect.top + edge) {
+          scroller.scrollTop -= Math.ceil(((sRect.top + edge - moveEvent.clientY) / edge) * 14);
+        } else if (moveEvent.clientY > sRect.bottom - edge) {
+          scroller.scrollTop += Math.ceil(((moveEvent.clientY - (sRect.bottom - edge)) / edge) * 14);
+        }
+      }
+
+      const rows = Array.from(
+        container.querySelectorAll<HTMLElement>("[data-playlist-row-index]"),
+      );
+      if (rows.length === 0) return;
+
+      let overIndex = rows.length - 1;
+      let position: "before" | "after" = "after";
+      for (const row of rows) {
+        const rect = row.getBoundingClientRect();
+        const rawIdx = Number(row.dataset.playlistRowIndex);
+        if (!Number.isFinite(rawIdx)) continue;
+        if (moveEvent.clientY < rect.top + rect.height / 2) {
+          overIndex = rawIdx;
+          position = "before";
+          break;
+        }
+        overIndex = rawIdx;
+        position = "after";
+      }
+
+      const prev = dragStateRef.current;
+      if (!prev) return;
+      const next: TrackDragState = {
+        ...prev,
+        overIndex,
+        position,
+        pointerY: moveEvent.clientY,
+      };
+      dragStateRef.current = next;
+      setDragState(next);
+    };
+
+    const handleUp = () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleUp);
+      document.body.classList.remove("is-dragging-tracks");
+
+      const finalState = dragStateRef.current;
+      dragStateRef.current = null;
+      setDragState(null);
+      if (!finalState) return;
+
+      let targetIndex =
+        finalState.position === "before"
+          ? finalState.overIndex
+          : finalState.overIndex + 1;
+      if (finalState.fromIndex < targetIndex) {
+        targetIndex -= 1;
+      }
+      targetIndex = Math.max(0, Math.min(playlistTracks.length - 1, targetIndex));
+      if (targetIndex !== finalState.fromIndex) {
+        onReorderPlaylistTracks(selectedPlaylist, finalState.fromIndex, targetIndex);
+      }
+    };
+
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointercancel", handleUp);
+  };
+
   if (selectedPlaylist) {
+    const isEditablePlaylist =
+      !selectedPlaylist.pinnedLikes &&
+      selectedPlaylist.category === "playlist" &&
+      (Boolean(selectedPlaylist.editable) || !selectedPlaylist.browseId);
+    const inEditMode = isEditablePlaylist && playlistEditMode;
+    const trimmedEditTitle = editTitle.trim();
+    const hasMetaChanges =
+      trimmedEditTitle !== selectedPlaylist.title ||
+      editDesc.trim() !== (selectedPlaylist.description ?? "").trim() ||
+      (connected &&
+        Boolean(selectedPlaylist.browseId) &&
+        editPrivacy !== "KEEP" &&
+        editPrivacy !== selectedPlaylist.privacy);
+
     const count =
       selectedPlaylist.pinnedLikes && !selectedPlaylist.browseId
         ? likedCount
@@ -642,57 +901,200 @@ export function HomeView({
                     ? "ARTISTA"
                     : "PLAYLIST"}
             </div>
-            <h1 className="playlist-view-title">{selectedPlaylist.title}</h1>
-            {albumArtistName && onOpenArtist && (
-              <button
-                type="button"
-                className="playlist-artist-link"
-                onClick={() => onOpenArtist(albumArtistId, albumArtistName)}
-              >
-                <span className="material-symbol" style={{ fontSize: 15 }}>
-                  person
-                </span>
-                <span>{albumArtistName}</span>
-                <span className="material-symbol" style={{ fontSize: 15 }}>
-                  chevron_right
-                </span>
-              </button>
-            )}
-            <p className="hero-subtitle">
-              {playlistLoading
-                ? "Cargando canciones desde YouTube Music…"
-                : showDetailedSubtitle
-                  ? selectedPlaylist.subtitle
-                  : selectedPlaylist.browseId && playlistTracks.length === 0
-                    ? selectedPlaylist.subtitle
-                    : formatPlaylistSubtitle(selectedPlaylist, count)}
-            </p>
-            {selectedPlaylist.description && (
-              <p className="playlist-view-description">
-                {selectedPlaylist.description}
-              </p>
-            )}
-            <div className="playlist-view-actions">
-              <button
-                type="button"
-                className="primary-cta"
-                disabled={playlistTracks.length === 0 || playlistLoading}
-                onClick={() => {
-                  if (playlistTracks[0]) {
-                    onPlayTrack(playlistTracks[0], playlistTracks, 0);
-                  }
+            {inEditMode ? (
+              <form
+                className="playlist-inline-editor"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!trimmedEditTitle || playlistSaving || !hasMetaChanges) return;
+                  void onSavePlaylistInline?.(selectedPlaylist, {
+                    title: trimmedEditTitle,
+                    description: editDesc.trim(),
+                    privacyStatus: editPrivacy === "KEEP" ? undefined : editPrivacy,
+                  });
                 }}
               >
-                <img src={playIcon} width={15} height={15} alt="" />
-                <span>Reproducir</span>
-              </button>
+                <input
+                  type="text"
+                  className="playlist-inline-title"
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  placeholder="Nombre de la playlist"
+                  maxLength={150}
+                  disabled={playlistSaving}
+                />
+                <textarea
+                  className="playlist-inline-desc"
+                  value={editDesc}
+                  onChange={(e) => setEditDesc(e.target.value)}
+                  placeholder="Agrega una descripción opcional"
+                  rows={2}
+                  maxLength={500}
+                  disabled={playlistSaving}
+                />
+                {connected && selectedPlaylist.browseId && (
+                  <div
+                    className="settings-segmented playlist-inline-privacy"
+                    role="group"
+                    aria-label="Privacidad de la playlist"
+                  >
+                    {!selectedPlaylist.privacy && (
+                      <button
+                        type="button"
+                        disabled={playlistSaving}
+                        className={`settings-segmented__btn ${
+                          editPrivacy === "KEEP" ? "settings-segmented__btn--active" : ""
+                        }`}
+                        onClick={() => setEditPrivacy("KEEP")}
+                      >
+                        Sin cambiar
+                      </button>
+                    )}
+                    {INLINE_PRIVACY_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={playlistSaving}
+                        className={`settings-segmented__btn ${
+                          editPrivacy === opt.id ? "settings-segmented__btn--active" : ""
+                        }`}
+                        onClick={() => setEditPrivacy(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="playlist-view-actions">
+                  <button
+                    type="submit"
+                    className="primary-cta"
+                    disabled={playlistSaving || !trimmedEditTitle || !hasMetaChanges}
+                  >
+                    {playlistSaving ? "Guardando…" : "Guardar cambios"}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-pill-btn"
+                    disabled={playlistSaving}
+                    onClick={() => onTogglePlaylistEditMode?.(false)}
+                  >
+                    Listo
+                  </button>
+                  {onDeletePlaylist && (
+                    <button
+                      type="button"
+                      className="secondary-pill-btn secondary-pill-btn--danger"
+                      disabled={playlistSaving}
+                      onClick={() => onDeletePlaylist(selectedPlaylist)}
+                    >
+                      Eliminar
+                    </button>
+                  )}
+                </div>
+              </form>
+            ) : (
+              <>
+                <h1 className="playlist-view-title">{selectedPlaylist.title}</h1>
+                {albumArtistName && onOpenArtist && (
+                  <button
+                    type="button"
+                    className="playlist-artist-link"
+                    onClick={() => onOpenArtist(albumArtistId, albumArtistName)}
+                  >
+                    <span className="material-symbol" style={{ fontSize: 15 }}>
+                      person
+                    </span>
+                    <span>{albumArtistName}</span>
+                    <span className="material-symbol" style={{ fontSize: 15 }}>
+                      chevron_right
+                    </span>
+                  </button>
+                )}
+                <p className="hero-subtitle">
+                  {playlistLoading
+                    ? "Cargando canciones desde YouTube Music…"
+                    : showDetailedSubtitle
+                      ? selectedPlaylist.subtitle
+                      : selectedPlaylist.browseId && playlistTracks.length === 0
+                        ? selectedPlaylist.subtitle
+                        : formatPlaylistSubtitle(selectedPlaylist, count)}
+                </p>
+                {selectedPlaylist.description && (
+                  <p className="playlist-view-description">
+                    {selectedPlaylist.description}
+                  </p>
+                )}
+                <div className="playlist-view-actions">
+                  <button
+                    type="button"
+                    className="primary-cta"
+                    disabled={playlistTracks.length === 0 || playlistLoading}
+                    onClick={() => {
+                      if (playlistTracks[0]) {
+                        const startIdx =
+                          shuffle && playlistTracks.length > 1
+                            ? Math.floor(Math.random() * playlistTracks.length)
+                            : 0;
+                        onPlayTrack(playlistTracks[startIdx], playlistTracks, startIdx);
+                      }
+                    }}
+                  >
+                    <img src={playIcon} width={15} height={15} alt="" />
+                    <span>Reproducir</span>
+                  </button>
 
-              <button type="button" className="secondary-pill-btn" onClick={onBackToHome}>
-                Volver a Inicio
-              </button>
-            </div>
+                  {onShufflePlaylist && (
+                    <button
+                      type="button"
+                      className={`secondary-pill-btn playlist-shuffle-btn ${
+                        shuffle ? "playlist-shuffle-btn--active" : ""
+                      }`}
+                      disabled={playlistTracks.length === 0 || playlistLoading}
+                      aria-label="Reproducir aleatoriamente"
+                      title="Reproducir aleatoriamente"
+                      onClick={() => onShufflePlaylist(playlistTracks)}
+                    >
+                      <span className="material-symbol" style={{ fontSize: 17 }}>
+                        shuffle
+                      </span>
+                      <span>Aleatorio</span>
+                    </button>
+                  )}
+
+                  {isEditablePlaylist && (onTogglePlaylistEditMode || onEditPlaylist) && (
+                    <button
+                      type="button"
+                      className="secondary-pill-btn"
+                      onClick={() => {
+                        if (onTogglePlaylistEditMode) {
+                          onTogglePlaylistEditMode(true);
+                        } else {
+                          onEditPlaylist?.(selectedPlaylist);
+                        }
+                      }}
+                    >
+                      <span className="material-symbol" style={{ fontSize: 16 }}>
+                        edit
+                      </span>
+                      <span>Editar</span>
+                    </button>
+                  )}
+
+                  <button type="button" className="secondary-pill-btn" onClick={onBackToHome}>
+                    Volver a Inicio
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </section>
+
+        {inEditMode && playlistTracks.length > 1 && (
+          <p className="playlist-edit-hint">
+            Arrastra las canciones para cambiar el orden o usa el botón de quitar.
+          </p>
+        )}
 
         <section aria-label="Pistas de la lista">
           {playlistLoading ? (
@@ -703,12 +1105,16 @@ export function HomeView({
               <p>Obteniendo pistas de YouTube Music…</p>
             </div>
           ) : playlistTracks.length > 0 ? (
-            <div className="recent-list">
+            <div className="recent-list" ref={playlistListRef}>
               {playlistTracks.map((track, idx) => {
                 const tKey = `pl-t:${track.id}:${track.thumbnailUrl ?? ""}`;
+                const dropPosition =
+                  dragState && dragState.overIndex === idx && dragState.fromIndex !== idx
+                    ? dragState.position
+                    : null;
                 return (
                   <TrackListRow
-                    key={`${track.id}-${idx}`}
+                    key={`${track.setVideoId ?? track.id}-${idx}`}
                     track={track}
                     index={idx}
                     isActive={track.id === currentTrackId}
@@ -716,8 +1122,27 @@ export function HomeView({
                     isMenuOpen={track.id === activeMenuTrackId}
                     playlist={selectedPlaylist}
                     thumbFailed={Boolean(failedThumbs[tKey])}
+                    editMode={inEditMode}
+                    isDragging={Boolean(dragState && dragState.fromIndex === idx)}
+                    dropPosition={dropPosition}
+                    onStartDrag={inEditMode ? startTrackDrag : undefined}
+                    onRemove={
+                      inEditMode && onRemoveTrackFromPlaylist
+                        ? (t) => onRemoveTrackFromPlaylist(t, selectedPlaylist)
+                        : undefined
+                    }
                     onThumbError={() => markThumbFailed(tKey)}
-                    onPlay={(t) => onPlayTrack(t, playlistTracks, idx)}
+                    onPlay={(t) => {
+                      if (inEditMode) {
+                        if (onPreviewTrack) {
+                          onPreviewTrack(t);
+                        } else {
+                          onPlayTrack(t, [t], 0);
+                        }
+                        return;
+                      }
+                      onPlayTrack(t, playlistTracks, idx);
+                    }}
                     onToggleLike={onToggleLike}
                     onOpenMenu={onOpenTrackMenu}
                     onPrefetch={onPrefetchTrack}
@@ -731,10 +1156,177 @@ export function HomeView({
               <span className="material-symbol" style={{ fontSize: 28 }}>
                 queue_music
               </span>
-              <p>Esta lista aún no tiene canciones. Haz clic derecho en cualquier pista para añadirla.</p>
+              <p>
+                {isEditablePlaylist
+                  ? "Esta playlist está vacía. Agrega canciones desde Recomendado o con clic derecho en cualquier pista."
+                  : "Esta lista aún no tiene canciones."}
+              </p>
             </div>
           )}
         </section>
+
+        {isEditablePlaylist && onAddRecommendedTrack && (
+          <section className="playlist-recs" aria-label="Recomendado">
+            <div className="playlist-recs__head">
+              <div>
+                <h2 className="section-title section-title--sm">Recomendado</h2>
+                <p className="playlist-recs__sub">
+                  {playlistTracks.length > 0
+                    ? "Basado en lo que hay en esta playlist"
+                    : "Según lo que escuchas en YouTube Music"}
+                </p>
+              </div>
+              {onRefreshPlaylistRecommendations && (
+                <button
+                  type="button"
+                  className="secondary-pill-btn"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                  disabled={playlistRecsLoading}
+                  onClick={onRefreshPlaylistRecommendations}
+                >
+                  <span
+                    className={`material-symbol ${playlistRecsLoading ? "spin-icon" : ""}`}
+                    style={{ fontSize: 16 }}
+                  >
+                    refresh
+                  </span>
+                  <span>Actualizar</span>
+                </button>
+              )}
+            </div>
+
+            {playlistRecsLoading && playlistRecommendations.length === 0 ? (
+              <div className="artist-loading-row">
+                <span className="material-symbol spin-icon" style={{ fontSize: 17 }}>
+                  progress_activity
+                </span>
+                <span>Buscando recomendaciones…</span>
+              </div>
+            ) : playlistRecommendations.length === 0 ? (
+              <p className="playlist-recs__sub">
+                No encontramos recomendaciones por ahora. Intenta con Actualizar.
+              </p>
+            ) : (
+              <div className="playlist-recs__list">
+                {playlistRecommendations.slice(0, 5).map((track, idx) => {
+                  const rKey = `pl-rec:${track.id}:${track.thumbnailUrl ?? ""}`;
+                  const showImg = Boolean(track.thumbnailUrl && !failedThumbs[rKey]);
+                  const isActive = track.id === currentTrackId;
+                  return (
+                    <div
+                      key={`${track.videoId || track.id}-${idx}`}
+                      className={`playlist-rec-row ${isActive ? "playlist-rec-row--active" : ""}`}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onOpenTrackMenu(e, track, null);
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="playlist-rec-row__main"
+                        onClick={() => {
+                          if (onPreviewTrack) {
+                            onPreviewTrack(track);
+                          } else {
+                            onPlayTrack(track, [track], 0);
+                          }
+                        }}
+                        onMouseEnter={() => onPrefetchTrack?.(track)}
+                        onMouseLeave={() => onCancelPrefetch?.()}
+                      >
+                        <div
+                          className="track-row__thumb"
+                          style={{ background: track.coverGradient }}
+                        >
+                          {showImg ? (
+                            <img
+                              src={track.thumbnailUrl}
+                              alt=""
+                              className="cover-img"
+                              referrerPolicy="no-referrer"
+                              onError={() => markThumbFailed(rKey)}
+                            />
+                          ) : (
+                            <CoverPlaceholder size="sm" />
+                          )}
+                        </div>
+                        <div className="track-row__info">
+                          <span className="track-row__title">{track.title}</span>
+                          <span className="track-row__artist">
+                            {track.album
+                              ? `${track.artist} · ${track.album}`
+                              : track.artist}
+                          </span>
+                        </div>
+                      </button>
+
+                      <span className="track-row__duration">
+                        {track.durationSec > 0 ? formatTime(track.durationSec) : ""}
+                      </span>
+
+                      <button
+                        type="button"
+                        className="playlist-rec-add-btn"
+                        onClick={() => onAddRecommendedTrack(track, selectedPlaylist)}
+                      >
+                        <span className="material-symbol" style={{ fontSize: 16 }}>
+                          add
+                        </span>
+                        <span>Agregar</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {dragState && (
+          <div
+            className="track-drag-ghost"
+            style={{
+              top: dragState.pointerY - dragState.offsetY,
+              left: dragState.left,
+              width: dragState.width,
+              height: dragState.height,
+            }}
+            aria-hidden="true"
+          >
+            <div className="track-row__left">
+              <span className="track-drag-handle">
+                <span className="material-symbol" style={{ fontSize: 18 }}>
+                  drag_indicator
+                </span>
+              </span>
+              <div
+                className="track-row__thumb"
+                style={{ background: dragState.track.coverGradient }}
+              >
+                {dragState.track.thumbnailUrl ? (
+                  <img
+                    src={dragState.track.thumbnailUrl}
+                    alt=""
+                    className="cover-img"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <CoverPlaceholder size="sm" />
+                )}
+              </div>
+              <div className="track-row__info">
+                <span className="track-row__title">{dragState.track.title}</span>
+                <span className="track-row__artist">{dragState.track.artist}</span>
+              </div>
+            </div>
+            <span className="track-row__duration">
+              {dragState.track.durationSec > 0
+                ? formatTime(dragState.track.durationSec)
+                : ""}
+            </span>
+          </div>
+        )}
       </main>
     );
   }

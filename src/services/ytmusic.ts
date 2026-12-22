@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { MixCard, PlaylistItem, Track } from "../data/mockLibrary";
+import { MixCard, PlaylistItem, PlaylistPrivacy, Track } from "../data/mockLibrary";
 
 export type SearchFilter = "all" | "songs" | "albums" | "playlists" | "artists" | "videos";
 
@@ -8,6 +8,7 @@ export interface YtmTrackDto {
   videoId: string;
   artistBrowseId?: string;
   albumBrowseId?: string;
+  setVideoId?: string | null;
   title: string;
   artist: string;
   album: string;
@@ -51,6 +52,7 @@ export interface YtmCardDto {
   category: string;
   thumbnailUrl: string | null;
   pinnedLikes: boolean;
+  editable?: boolean;
 }
 
 export interface YtmTopResultDto {
@@ -85,6 +87,7 @@ export interface YtmLibraryResult {
   connected: boolean;
   playlists: YtmCardDto[];
   albums: YtmCardDto[];
+  artists: YtmCardDto[];
 }
 
 export interface YtmHomeShelfItemDto {
@@ -104,6 +107,21 @@ export interface YtmHomeResult {
   quickPicks: YtmTrackDto[];
   mixes: YtmCardDto[];
   shelves: YtmHomeShelfDto[];
+}
+
+export interface YtmHistorySectionDto {
+  title: string;
+  tracks: YtmTrackDto[];
+}
+
+export interface YtmHistoryResult {
+  connected: boolean;
+  sections: YtmHistorySectionDto[];
+}
+
+export interface HistorySection {
+  title: string;
+  tracks: Track[];
 }
 
 export interface HomeShelfItem {
@@ -128,6 +146,13 @@ export interface YtmPlaylistDetail {
   artistName?: string | null;
   artistBrowseId?: string | null;
   description?: string | null;
+  editable?: boolean;
+  privacy?: PlaylistPrivacy | null;
+}
+
+export interface YtmPlaylistAddedItemDto {
+  videoId: string;
+  setVideoId: string | null;
 }
 
 export interface YtmArtistTrackDto {
@@ -167,6 +192,8 @@ export interface YtmArtistPageDto {
   songsBrowseId: string | null;
   songsParams: string | null;
   shelves: YtmArtistShelfDto[];
+  subscribed: boolean;
+  channelId: string | null;
 }
 
 export interface ResolvedStream {
@@ -209,6 +236,7 @@ export function dtoToTrack(dto: YtmTrackDto): Track {
     videoId: dto.videoId,
     artistBrowseId: dto.artistBrowseId ?? undefined,
     albumBrowseId: dto.albumBrowseId ?? undefined,
+    setVideoId: dto.setVideoId ?? undefined,
     title: dto.title,
     artist: dto.artist,
     album: dto.album,
@@ -238,6 +266,7 @@ export function dtoToPlaylistItem(dto: YtmCardDto): PlaylistItem {
     coverGradient: pickGradient(dto.browseId || dto.title),
     thumbnailUrl: dto.thumbnailUrl ?? undefined,
     pinnedLikes: dto.pinnedLikes,
+    editable: Boolean(dto.editable),
     trackIds: [],
   };
 }
@@ -302,10 +331,106 @@ export async function getYtmHome(): Promise<YtmHomeResult> {
   return invoke<YtmHomeResult>("get_ytm_home");
 }
 
+export async function getYtmHistory(): Promise<YtmHistoryResult> {
+  return invoke<YtmHistoryResult>("get_ytm_history");
+}
+
+export async function reportYtmPlayback(videoId: string): Promise<void> {
+  return invoke<void>("report_ytm_playback", { videoId });
+}
+
 export async function getYtmPlaylistTracks(
   browseId: string,
 ): Promise<YtmPlaylistDetail> {
   return invoke<YtmPlaylistDetail>("get_ytm_playlist_tracks", { browseId });
+}
+
+export async function createYtmPlaylist(params: {
+  title: string;
+  description?: string;
+  privacyStatus?: PlaylistPrivacy;
+  videoIds?: string[];
+}): Promise<YtmCardDto> {
+  return invoke<YtmCardDto>("create_ytm_playlist", {
+    title: params.title,
+    description: params.description ?? null,
+    privacyStatus: params.privacyStatus ?? "PRIVATE",
+    videoIds: params.videoIds ?? null,
+  });
+}
+
+export async function addTracksToYtmPlaylist(
+  playlistId: string,
+  videoIds: string[],
+): Promise<YtmPlaylistAddedItemDto[]> {
+  return invoke<YtmPlaylistAddedItemDto[]>("add_tracks_to_ytm_playlist", {
+    playlistId,
+    videoIds,
+  });
+}
+
+export async function removeTrackFromYtmPlaylist(
+  playlistId: string,
+  videoId: string,
+  setVideoId?: string,
+): Promise<void> {
+  return invoke<void>("remove_track_from_ytm_playlist", {
+    playlistId,
+    videoId,
+    setVideoId: setVideoId ?? null,
+  });
+}
+
+export async function moveTrackInYtmPlaylist(params: {
+  playlistId: string;
+  setVideoId?: string;
+  videoId?: string;
+  successorSetVideoId?: string;
+  successorVideoId?: string;
+}): Promise<void> {
+  return invoke<void>("move_track_in_ytm_playlist", {
+    playlistId: params.playlistId,
+    setVideoId: params.setVideoId ?? null,
+    videoId: params.videoId ?? null,
+    successorSetVideoId: params.successorSetVideoId ?? null,
+    successorVideoId: params.successorVideoId ?? null,
+  });
+}
+
+export async function getYtmPlaylistRecommendations(params: {
+  playlistId?: string;
+  seedVideoIds: string[];
+  seedArtists?: string[];
+  excludeVideoIds: string[];
+  excludeTitles?: string[];
+}): Promise<YtmTrackDto[]> {
+  return invoke<YtmTrackDto[]>("get_ytm_playlist_recommendations", {
+    playlistId: params.playlistId ?? null,
+    seedVideoIds: params.seedVideoIds,
+    seedArtists: params.seedArtists ?? null,
+    excludeVideoIds: params.excludeVideoIds,
+    excludeTitles: params.excludeTitles ?? null,
+  });
+}
+
+export async function updateYtmPlaylist(
+  playlistId: string,
+  patch: {
+    title?: string;
+    description?: string;
+    privacyStatus?: PlaylistPrivacy;
+  },
+): Promise<void> {
+  return invoke<void>("update_ytm_playlist", {
+    playlistId,
+    title: patch.title ?? null,
+    description: patch.description ?? null,
+    privacyStatus: patch.privacyStatus ?? null,
+  });
+}
+
+export async function deleteYtmPlaylist(playlistId: string): Promise<void> {
+  return invoke<void>("delete_ytm_playlist", { playlistId });
 }
 
 export async function setYtmLikeStatus(
@@ -382,6 +507,18 @@ export async function getYtmTrackInfo(
 
 export async function getYtmArtistPage(browseId: string): Promise<YtmArtistPageDto> {
   return invoke<YtmArtistPageDto>("get_ytm_artist_page", { browseId });
+}
+
+export async function setYtmArtistSubscription(
+  channelId: string,
+  subscribed: boolean,
+  browseId?: string,
+): Promise<void> {
+  return invoke<void>("set_ytm_artist_subscription", {
+    channelId,
+    browseId: browseId ?? null,
+    subscribed,
+  });
 }
 
 export async function getYtmArtistSongs(

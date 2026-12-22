@@ -8,7 +8,7 @@ import {
 import { CoverPlaceholder } from "./CoverPlaceholder";
 import { LIBRARY_SORT_OPTIONS, LibrarySort } from "./PlaylistContextMenu";
 
-export type LibraryFilter = "all" | "playlist" | "album";
+export type LibraryFilter = "all" | "playlist" | "album" | "artist";
 
 interface LibrarySidebarProps {
   items: PlaylistItem[];
@@ -38,6 +38,7 @@ const FILTER_OPTIONS: { id: LibraryFilter; label: string }[] = [
   { id: "all", label: "Todo" },
   { id: "playlist", label: "Playlists" },
   { id: "album", label: "Álbumes" },
+  { id: "artist", label: "Artistas" },
 ];
 
 function extractTrackCount(item: PlaylistItem, likedCount: number): number {
@@ -80,7 +81,8 @@ export function LibrarySidebar({
   const visibleItems = items.filter((item) => {
     if (filter === "all") return true;
     if (filter === "playlist") return item.category === "playlist" || item.category === "mix";
-    return item.category === ("album" as LibraryCategory);
+    if (filter === "album") return item.category === ("album" as LibraryCategory);
+    return item.category === ("artist" as LibraryCategory);
   });
 
   const likedItems = visibleItems.filter((item) => item.pinnedLikes);

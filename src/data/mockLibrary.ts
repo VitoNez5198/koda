@@ -1,4 +1,5 @@
 export type LibraryCategory = "playlist" | "album" | "mix" | "artist";
+export type PlaylistPrivacy = "PRIVATE" | "UNLISTED" | "PUBLIC";
 
 export interface PlaylistItem {
   id: string;
@@ -8,6 +9,8 @@ export interface PlaylistItem {
   artistName?: string;
   artistBrowseId?: string;
   description?: string;
+  editable?: boolean;
+  privacy?: PlaylistPrivacy;
   category: LibraryCategory;
   coverGradient: string;
   thumbnailUrl?: string;
@@ -34,6 +37,7 @@ export interface Track {
   videoId?: string;
   artistBrowseId?: string;
   albumBrowseId?: string;
+  setVideoId?: string;
   title: string;
   artist: string;
   album: string;

@@ -17,6 +17,7 @@ interface TrackContextMenuProps {
   onToggleTrackInPlaylist: (track: Track, playlistId: string) => void;
   onCreatePlaylistWithTrack: (track: Track) => void;
   onRemoveFromCurrentPlaylist?: (track: Track, playlistId: string) => void;
+  isTrackInPlaylist?: (track: Track, playlist: PlaylistItem) => boolean;
   onRemoveFromQueue?: (track: Track) => void;
   onGoToArtist?: (track: Track) => void;
   onGoToAlbum?: (track: Track) => void;
@@ -40,6 +41,7 @@ export function TrackContextMenu({
   onToggleTrackInPlaylist,
   onCreatePlaylistWithTrack,
   onRemoveFromCurrentPlaylist,
+  isTrackInPlaylist,
   onRemoveFromQueue,
   onGoToArtist,
   onGoToAlbum,
@@ -51,11 +53,20 @@ export function TrackContextMenu({
   const [playlistMenuOpen, setPlaylistMenuOpen] = useState(false);
   const [submenuSide, setSubmenuSide] = useState<"right" | "left">("right");
 
-  const editablePlaylists = playlists.filter((p) => !p.pinnedLikes);
+  const checkIncluded = (pl: PlaylistItem) =>
+    isTrackInPlaylist ? isTrackInPlaylist(track, pl) : pl.trackIds.includes(track.id);
+  const editablePlaylists = playlists.filter(
+    (p) =>
+      !p.pinnedLikes &&
+      p.category === "playlist" &&
+      (Boolean(p.editable) || !p.browseId),
+  );
   const canRemoveFromCurrent =
     Boolean(currentPlaylist) &&
     !currentPlaylist?.pinnedLikes &&
-    Boolean(currentPlaylist?.trackIds.includes(track.id)) &&
+    currentPlaylist?.category === "playlist" &&
+    (Boolean(currentPlaylist?.editable) || !currentPlaylist?.browseId) &&
+    checkIncluded(currentPlaylist!) &&
     Boolean(onRemoveFromCurrentPlaylist);
   const hasArtist = Boolean(track.artist && track.artist !== "YouTube Music");
   const hasAlbum = Boolean(track.album || track.albumBrowseId || track.videoId);
@@ -235,7 +246,7 @@ export function TrackContextMenu({
           >
             <div className="context-submenu__list scroller">
               {editablePlaylists.map((playlist) => {
-                const included = playlist.trackIds.includes(track.id);
+                const included = checkIncluded(playlist);
                 return (
                   <button
                     key={playlist.id}

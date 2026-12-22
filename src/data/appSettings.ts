@@ -9,7 +9,6 @@ export interface AppSettings {
   rememberPlayback: boolean;
   rememberPosition: boolean;
   audioQuality: "256" | "128";
-  autoOpenExpanded: boolean;
   minimizeToTray: boolean;
   startWithWindows: boolean;
   startMinimized: boolean;
@@ -27,7 +26,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   rememberPlayback: true,
   rememberPosition: false,
   audioQuality: "256",
-  autoOpenExpanded: true,
   minimizeToTray: false,
   startWithWindows: false,
   startMinimized: false,

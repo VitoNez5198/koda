@@ -21,6 +21,8 @@ interface ArtistViewProps {
   fallbackThumbnail?: string;
   loading: boolean;
   error: string | null;
+  connected?: boolean;
+  subscribing?: boolean;
   currentTrackId: string;
   likedSet: Set<string>;
   activeMenuTrackId: string | null;
@@ -30,6 +32,7 @@ interface ArtistViewProps {
   onStartArtistMix: (seedTrack: Track) => void;
   onOpenBrowseItem: (item: PlaylistItem) => void;
   onToggleLike: (track: Track) => void;
+  onToggleSubscribe?: (artist: YtmArtistPageDto) => void;
   onOpenTrackMenu: (event: React.MouseEvent, track: Track) => void;
   onOpenCardMenu?: (event: React.MouseEvent, item: PlaylistItem) => void;
   onPrefetchTrack?: (track: Track) => void;
@@ -339,6 +342,7 @@ export function ArtistView({
   fallbackThumbnail,
   loading,
   error,
+  subscribing = false,
   currentTrackId,
   likedSet,
   activeMenuTrackId,
@@ -348,6 +352,7 @@ export function ArtistView({
   onStartArtistMix,
   onOpenBrowseItem,
   onToggleLike,
+  onToggleSubscribe,
   onOpenTrackMenu,
   onOpenCardMenu,
   onPrefetchTrack,
@@ -453,19 +458,6 @@ export function ArtistView({
       }
     }
     return sortedPlayableTracks;
-  };
-
-  const handlePlayArtistTrack = async (track: Track) => {
-    const fullTracks = await resolveFullSortedTracks();
-    const targetIdx = fullTracks.findIndex(
-      (t) => (t.videoId || t.id) === (track.videoId || track.id),
-    );
-    if (targetIdx >= 0) {
-      onPlayTrack(fullTracks[targetIdx], fullTracks, targetIdx);
-      return;
-    }
-    const combined = [track, ...fullTracks];
-    onPlayTrack(track, combined, 0);
   };
 
   const handleShuffleAllSongs = async () => {
@@ -775,8 +767,28 @@ export function ArtistView({
               <span>Mix</span>
             </button>
 
-            {artistPage?.subscribers && (
-              <span className="artist-sub-badge">{artistPage.subscribers}</span>
+            {artistPage && onToggleSubscribe && (artistPage.channelId || artistPage.browseId) ? (
+              <button
+                type="button"
+                className={`artist-follow-btn ${
+                  artistPage.subscribed ? "artist-follow-btn--active" : ""
+                }`}
+                aria-pressed={artistPage.subscribed}
+                disabled={subscribing}
+                onClick={() => onToggleSubscribe(artistPage)}
+              >
+                <span className="material-symbol" style={{ fontSize: 16 }}>
+                  {artistPage.subscribed ? "check" : "person_add"}
+                </span>
+                <span>
+                  {artistPage.subscribed ? "Siguiendo" : "Seguir"}
+                  {artistPage.subscribers ? ` · ${artistPage.subscribers}` : ""}
+                </span>
+              </button>
+            ) : (
+              artistPage?.subscribers && (
+                <span className="artist-sub-badge">{artistPage.subscribers}</span>
+              )
             )}
           </div>
         </div>
@@ -824,13 +836,13 @@ export function ArtistView({
                   className={`artist-song-row ${isCurrent ? "artist-song-row--active" : ""} ${
                     isMenuOpen ? "track-row--menu-open" : ""
                   }`}
-                  onClick={() => void handlePlayArtistTrack(track)}
+                  onClick={() => onPlayTrack(track)}
                   onMouseEnter={() => onPrefetchTrack?.(track)}
                   onMouseLeave={() => onCancelPrefetch?.()}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
-                      void handlePlayArtistTrack(track);
+                      onPlayTrack(track);
                     }
                   }}
                   onContextMenu={(e) => {

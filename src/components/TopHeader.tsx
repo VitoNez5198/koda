@@ -20,6 +20,9 @@ interface TopHeaderProps {
   onSearchChange: (value: string) => void;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   onGoHome: () => void;
+  isHomeActive?: boolean;
+  isHistoryActive?: boolean;
+  onOpenHistory?: () => void;
   canGoBack: boolean;
   canGoForward: boolean;
   onBack: () => void;
@@ -48,6 +51,9 @@ export function TopHeader({
   onSearchChange,
   searchInputRef,
   onGoHome,
+  isHomeActive = true,
+  isHistoryActive = false,
+  onOpenHistory,
   canGoBack,
   canGoForward,
   onBack,
@@ -164,7 +170,7 @@ export function TopHeader({
 
         <button
           type="button"
-          className="home-btn home-btn--active"
+          className={`home-btn ${isHomeActive ? "home-btn--active" : ""}`}
           aria-label="Inicio"
           title="Inicio"
           onClick={onGoHome}
@@ -173,6 +179,21 @@ export function TopHeader({
             home
           </span>
         </button>
+
+        {onOpenHistory && (
+          <button
+            type="button"
+            className={`home-btn ${isHistoryActive ? "home-btn--active" : ""}`}
+            aria-label="Historial reciente"
+            title="Historial reciente"
+            aria-pressed={Boolean(isHistoryActive)}
+            onClick={onOpenHistory}
+          >
+            <span className="material-symbol" style={{ fontSize: 18 }}>
+              history
+            </span>
+          </button>
+        )}
       </div>
 
       <div className="header-center">

@@ -79,6 +79,8 @@ pub struct YtmTrack {
     pub artist_browse_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub album_browse_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_video_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -122,6 +124,8 @@ pub struct YtmCard {
     pub category: String,
     pub thumbnail_url: Option<String>,
     pub pinned_likes: bool,
+    #[serde(default)]
+    pub editable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -164,6 +168,7 @@ pub struct YtmLibraryResult {
     pub connected: bool,
     pub playlists: Vec<YtmCard>,
     pub albums: Vec<YtmCard>,
+    pub artists: Vec<YtmCard>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -193,6 +198,20 @@ pub struct YtmHomeResult {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct YtmHistorySection {
+    pub title: String,
+    pub tracks: Vec<YtmTrack>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YtmHistoryResult {
+    pub connected: bool,
+    pub sections: Vec<YtmHistorySection>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct YtmPlaylistDetail {
     pub browse_id: String,
     pub title: String,
@@ -205,6 +224,17 @@ pub struct YtmPlaylistDetail {
     pub artist_browse_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default)]
+    pub editable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub privacy: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YtmPlaylistAddedItem {
+    pub video_id: String,
+    pub set_video_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -252,6 +282,10 @@ pub struct YtmArtistPage {
     pub songs_browse_id: Option<String>,
     pub songs_params: Option<String>,
     pub shelves: Vec<YtmArtistShelf>,
+    #[serde(default)]
+    pub subscribed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -693,6 +727,7 @@ fn parse_list_item_track(renderer: &Value, default_playlist: &str) -> Option<Ytm
     }
 
     let thumbnail_url = renderer.get("thumbnail").and_then(extract_best_thumbnail);
+    let set_video_id = extract_set_video_id(renderer);
 
     Some(YtmTrack {
         id: video_id.clone(),
@@ -709,7 +744,64 @@ fn parse_list_item_track(renderer: &Value, default_playlist: &str) -> Option<Ytm
         playlist_name: default_playlist.to_string(),
         artist_browse_id,
         album_browse_id,
+        set_video_id,
     })
+}
+
+fn value_contains_any_key(val: &Value, keys: &[&str]) -> bool {
+    match val {
+        Value::Object(map) => {
+            if keys.iter().any(|k| map.contains_key(*k)) {
+                return true;
+            }
+            map.values().any(|child| value_contains_any_key(child, keys))
+        }
+        Value::Array(arr) => arr.iter().any(|child| value_contains_any_key(child, keys)),
+        _ => false,
+    }
+}
+
+fn find_remove_action_set_video_id(val: &Value) -> Option<String> {
+    match val {
+        Value::Object(map) => {
+            if map.get("action").and_then(|v| v.as_str()) == Some("ACTION_REMOVE_VIDEO") {
+                if let Some(id) = map.get("setVideoId").and_then(|v| v.as_str()) {
+                    let clean = id.trim();
+                    if !clean.is_empty() {
+                        return Some(clean.to_string());
+                    }
+                }
+            }
+            for child in map.values() {
+                if let Some(found) = find_remove_action_set_video_id(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                if let Some(found) = find_remove_action_set_video_id(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn extract_set_video_id(renderer: &Value) -> Option<String> {
+    if let Some(id) = renderer
+        .pointer("/playlistItemData/playlistSetVideoId")
+        .and_then(|v| v.as_str())
+    {
+        let clean = id.trim();
+        if !clean.is_empty() {
+            return Some(clean.to_string());
+        }
+    }
+    renderer.get("menu").and_then(find_remove_action_set_video_id)
 }
 
 fn normalize_browse_id(raw: &str) -> String {
@@ -824,6 +916,7 @@ fn parse_two_row_track(renderer: &Value, default_playlist: &str) -> Option<YtmTr
         playlist_name: default_playlist.to_string(),
         artist_browse_id,
         album_browse_id,
+        set_video_id: None,
     })
 }
 
@@ -865,6 +958,16 @@ fn parse_two_row_card(renderer: &Value, default_category: &str) -> Option<YtmCar
         .and_then(extract_best_thumbnail);
 
     let pinned_likes = browse_id == "VLLM";
+    let editable = !pinned_likes
+        && browse_id != "VLSE"
+        && category == "playlist"
+        && browse_id.starts_with("VL")
+        && renderer
+            .get("menu")
+            .map(|menu| {
+                value_contains_any_key(menu, &["deletePlaylistEndpoint", "playlistEditorEndpoint"])
+            })
+            .unwrap_or(false);
 
     Some(YtmCard {
         id: browse_id.clone(),
@@ -874,6 +977,7 @@ fn parse_two_row_card(renderer: &Value, default_category: &str) -> Option<YtmCar
         category,
         thumbnail_url,
         pinned_likes,
+        editable,
     })
 }
 
@@ -916,6 +1020,7 @@ fn parse_list_item_card(renderer: &Value, default_category: &str) -> Option<YtmC
         category,
         thumbnail_url,
         pinned_likes: false,
+        editable: false,
     })
 }
 
@@ -938,6 +1043,40 @@ fn collect_keyed_objects<'a>(val: &'a Value, key: &str, out: &mut Vec<&'a Value>
     }
 }
 
+fn parse_library_artists_page(val: &Value, seen: &mut HashSet<String>, out: &mut Vec<YtmCard>) {
+    let mut push_card = |mut card: YtmCard| {
+        if let Some(stripped) = card.browse_id.strip_prefix("MPLA") {
+            card.browse_id = stripped.to_string();
+        }
+        if card.browse_id.is_empty() || card.browse_id.starts_with("FEmusic") {
+            return;
+        }
+        card.id = card.browse_id.clone();
+        card.category = "artist".to_string();
+        card.editable = false;
+        card.pinned_likes = false;
+        if seen.insert(card.browse_id.clone()) {
+            out.push(card);
+        }
+    };
+
+    let mut list_items = Vec::new();
+    collect_keyed_objects(val, "musicResponsiveListItemRenderer", &mut list_items);
+    for item in list_items {
+        if let Some(card) = parse_list_item_card(item, "artist") {
+            push_card(card);
+        }
+    }
+
+    let mut two_rows = Vec::new();
+    collect_keyed_objects(val, "musicTwoRowItemRenderer", &mut two_rows);
+    for item in two_rows {
+        if let Some(card) = parse_two_row_card(item, "artist") {
+            push_card(card);
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn get_ytm_library(app: AppHandle) -> Result<YtmLibraryResult, String> {
     if auth::load_session(&app).is_none() {
@@ -945,12 +1084,18 @@ pub async fn get_ytm_library(app: AppHandle) -> Result<YtmLibraryResult, String>
             connected: false,
             playlists: Vec::new(),
             albums: Vec::new(),
+            artists: Vec::new(),
         });
     }
 
-    let (playlists_res, albums_res) = tokio::join!(
+    let (playlists_res, albums_res, artists_res) = tokio::join!(
         innertube_post(&app, "browse", json!({ "browseId": "FEmusic_liked_playlists" })),
         innertube_post(&app, "browse", json!({ "browseId": "FEmusic_liked_albums" })),
+        innertube_post(
+            &app,
+            "browse",
+            json!({ "browseId": "FEmusic_library_corpus_artists" })
+        ),
     );
 
     let mut playlists: Vec<YtmCard> = Vec::new();
@@ -982,6 +1127,7 @@ pub async fn get_ytm_library(app: AppHandle) -> Result<YtmLibraryResult, String>
                 category: "playlist".to_string(),
                 thumbnail_url: None,
                 pinned_likes: true,
+                editable: false,
             },
         );
     } else if let Some(pos) = playlists.iter().position(|p| p.browse_id == "VLLM") {
@@ -1006,10 +1152,40 @@ pub async fn get_ytm_library(app: AppHandle) -> Result<YtmLibraryResult, String>
         }
     }
 
+    let mut artists: Vec<YtmCard> = Vec::new();
+    let mut seen_artists: HashSet<String> = HashSet::new();
+
+    if let Ok(json_val) = artists_res {
+        let visitor_data = json_val
+            .pointer("/responseContext/visitorData")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        parse_library_artists_page(&json_val, &mut seen_artists, &mut artists);
+        let mut next_token = extract_continuation_token(&json_val);
+        for _ in 0..2 {
+            let Some(token) = next_token.take() else {
+                break;
+            };
+            let Ok(page) = innertube_post_with_visitor(
+                &app,
+                "browse",
+                json!({ "continuation": token }),
+                visitor_data.as_deref(),
+            )
+            .await
+            else {
+                break;
+            };
+            parse_library_artists_page(&page, &mut seen_artists, &mut artists);
+            next_token = extract_continuation_token(&page);
+        }
+    }
+
     Ok(YtmLibraryResult {
         connected: true,
         playlists,
         albums,
+        artists,
     })
 }
 
@@ -1441,6 +1617,116 @@ pub async fn get_ytm_home(app: AppHandle) -> Result<YtmHomeResult, String> {
     })
 }
 
+fn parse_history_sections(pages: &[Value]) -> Vec<YtmHistorySection> {
+    let mut sections: Vec<YtmHistorySection> = Vec::new();
+    let mut section_idx_by_key: HashMap<String, usize> = HashMap::new();
+    let mut seen_per_section: Vec<HashSet<String>> = Vec::new();
+
+    for page in pages {
+        let mut shelves = Vec::new();
+        collect_keyed_objects(page, "musicShelfRenderer", &mut shelves);
+        for shelf in shelves {
+            let title = shelf
+                .get("title")
+                .and_then(extract_runs_text)
+                .unwrap_or_else(|| "Recientes".to_string());
+            let key = title.trim().to_lowercase();
+            let idx = if let Some(&existing) = section_idx_by_key.get(&key) {
+                existing
+            } else {
+                let next = sections.len();
+                section_idx_by_key.insert(key, next);
+                sections.push(YtmHistorySection {
+                    title,
+                    tracks: Vec::new(),
+                });
+                seen_per_section.push(HashSet::new());
+                next
+            };
+
+            if let Some(entries) = shelf.get("contents").and_then(|c| c.as_array()) {
+                for entry in entries {
+                    let Some(renderer) = entry.get("musicResponsiveListItemRenderer") else {
+                        continue;
+                    };
+                    let Some(track) = parse_list_item_track(renderer, "Historial") else {
+                        continue;
+                    };
+                    if seen_per_section[idx].insert(track.video_id.clone()) {
+                        sections[idx].tracks.push(track);
+                    }
+                }
+            }
+        }
+
+        let mut conts = Vec::new();
+        collect_keyed_objects(page, "musicShelfContinuation", &mut conts);
+        for cont in conts {
+            let Some(entries) = cont.get("contents").and_then(|c| c.as_array()) else {
+                continue;
+            };
+            if sections.is_empty() {
+                section_idx_by_key.insert("recientes".to_string(), 0);
+                sections.push(YtmHistorySection {
+                    title: "Recientes".to_string(),
+                    tracks: Vec::new(),
+                });
+                seen_per_section.push(HashSet::new());
+            }
+            let last_idx = sections.len() - 1;
+            for entry in entries {
+                let Some(renderer) = entry.get("musicResponsiveListItemRenderer") else {
+                    continue;
+                };
+                let Some(track) = parse_list_item_track(renderer, "Historial") else {
+                    continue;
+                };
+                if seen_per_section[last_idx].insert(track.video_id.clone()) {
+                    sections[last_idx].tracks.push(track);
+                }
+            }
+        }
+    }
+
+    sections.into_iter().filter(|s| !s.tracks.is_empty()).collect()
+}
+
+#[tauri::command]
+pub async fn get_ytm_history(app: AppHandle) -> Result<YtmHistoryResult, String> {
+    if auth::load_session(&app).is_none() {
+        return Ok(YtmHistoryResult {
+            connected: false,
+            sections: Vec::new(),
+        });
+    }
+
+    let page1 = innertube_post(&app, "browse", json!({ "browseId": "FEmusic_history" })).await?;
+    let visitor_data = page1
+        .pointer("/responseContext/visitorData")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty());
+
+    let mut pages = vec![page1];
+    if let Some(token) = pages.last().and_then(extract_continuation_token) {
+        if let Ok(next_page) = innertube_post_with_visitor(
+            &app,
+            "browse",
+            json!({ "continuation": token }),
+            visitor_data.as_deref(),
+        )
+        .await
+        {
+            pages.push(next_page);
+        }
+    }
+
+    Ok(YtmHistoryResult {
+        connected: true,
+        sections: parse_history_sections(&pages),
+    })
+}
+
 fn extract_playlist_tracks_continuation(val: &Value) -> Option<String> {
     for key in [
         "musicPlaylistShelfRenderer",
@@ -1744,6 +2030,45 @@ pub async fn get_ytm_playlist_tracks(
         }
     }
 
+    let mut editable_headers = Vec::new();
+    collect_keyed_objects(
+        &json_val,
+        "musicEditablePlaylistDetailHeaderRenderer",
+        &mut editable_headers,
+    );
+
+    let privacy = editable_headers
+        .first()
+        .and_then(|eh| {
+            let mut edit_headers = Vec::new();
+            collect_keyed_objects(eh, "musicPlaylistEditHeaderRenderer", &mut edit_headers);
+            edit_headers
+                .first()
+                .and_then(|h| h.get("privacy"))
+                .and_then(|p| p.as_str())
+        })
+        .and_then(|p| normalize_privacy_status(Some(p)))
+        .map(|s| s.to_string());
+
+    let editable = if normalized == "VLLM"
+        || normalized == "VLSE"
+        || normalized.starts_with("UC")
+        || is_album_browse
+    {
+        false
+    } else {
+        !editable_headers.is_empty()
+            || header
+                .map(|h| {
+                    value_contains_any_key(
+                        h,
+                        &["deletePlaylistEndpoint", "playlistEditorEndpoint"],
+                    )
+                })
+                .unwrap_or(false)
+            || tracks.iter().any(|t| t.set_video_id.is_some())
+    };
+
     Ok(YtmPlaylistDetail {
         browse_id: normalized,
         title,
@@ -1753,7 +2078,963 @@ pub async fn get_ytm_playlist_tracks(
         artist_name: header_artist_name,
         artist_browse_id: header_artist_browse_id,
         description,
+        editable,
+        privacy,
     })
+}
+
+fn strip_vl_prefix(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed.strip_prefix("VL").unwrap_or(trimmed).trim().to_string()
+}
+
+fn normalize_privacy_status(raw: Option<&str>) -> Option<&'static str> {
+    match raw.map(|s| s.trim().to_ascii_uppercase()).as_deref() {
+        Some("PRIVATE") => Some("PRIVATE"),
+        Some("UNLISTED") => Some("UNLISTED"),
+        Some("PUBLIC") => Some("PUBLIC"),
+        _ => None,
+    }
+}
+
+fn ensure_mutation_ok(resp: &Value, fallback: &str) -> Result<(), String> {
+    if let Some(err) = resp.get("error") {
+        let msg = err
+            .get("message")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback);
+        return Err(msg.to_string());
+    }
+    if resp.get("status").and_then(|s| s.as_str()) == Some("STATUS_FAILED") {
+        return Err(fallback.to_string());
+    }
+    Ok(())
+}
+
+fn validate_editable_playlist_id(raw: &str) -> Result<String, String> {
+    let pid = strip_vl_prefix(raw);
+    if pid.is_empty() || pid == "LM" || pid == "SE" {
+        return Err("Esta playlist no se puede editar".to_string());
+    }
+    Ok(pid)
+}
+
+#[tauri::command]
+pub async fn create_ytm_playlist(
+    app: AppHandle,
+    title: String,
+    description: Option<String>,
+    privacy_status: Option<String>,
+    video_ids: Option<Vec<String>>,
+) -> Result<YtmCard, String> {
+    if auth::load_session(&app).is_none() {
+        return Err("Inicia sesión con Google para crear playlists".to_string());
+    }
+    let clean_title = title.trim();
+    if clean_title.is_empty() {
+        return Err("Escribe un nombre para la playlist".to_string());
+    }
+    let desc = description.unwrap_or_default().trim().to_string();
+    let privacy = normalize_privacy_status(privacy_status.as_deref()).unwrap_or("PRIVATE");
+    let clean_vids: Vec<String> = video_ids
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut payload = json!({
+        "title": clean_title,
+        "description": desc,
+        "privacyStatus": privacy,
+    });
+    if !clean_vids.is_empty() {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("videoIds".to_string(), json!(clean_vids));
+        }
+    }
+
+    let resp = innertube_post(&app, "playlist/create", payload).await?;
+    ensure_mutation_ok(&resp, "No se pudo crear la playlist en YouTube Music")?;
+
+    let playlist_id = resp
+        .get("playlistId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "YouTube Music no devolvió el ID de la nueva playlist".to_string())?;
+
+    let browse_id = normalize_browse_id(playlist_id);
+    let count = clean_vids.len();
+    let subtitle = format!(
+        "Playlist · {} {}",
+        count,
+        if count == 1 { "tema" } else { "temas" }
+    );
+
+    Ok(YtmCard {
+        id: browse_id.clone(),
+        browse_id,
+        title: clean_title.to_string(),
+        subtitle,
+        category: "playlist".to_string(),
+        thumbnail_url: None,
+        pinned_likes: false,
+        editable: true,
+    })
+}
+
+#[tauri::command]
+pub async fn add_tracks_to_ytm_playlist(
+    app: AppHandle,
+    playlist_id: String,
+    video_ids: Vec<String>,
+) -> Result<Vec<YtmPlaylistAddedItem>, String> {
+    if auth::load_session(&app).is_none() {
+        return Err("Inicia sesión con Google para editar playlists".to_string());
+    }
+    let raw_pid = validate_editable_playlist_id(&playlist_id)?;
+    let clean_vids: Vec<String> = video_ids
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if clean_vids.is_empty() {
+        return Err("No hay canciones válidas para agregar".to_string());
+    }
+
+    let actions: Vec<Value> = clean_vids
+        .iter()
+        .map(|vid| {
+            json!({
+                "action": "ACTION_ADD_VIDEO",
+                "addedVideoId": vid,
+                "dedupeOption": "DEDUPE_OPTION_SKIP"
+            })
+        })
+        .collect();
+
+    let resp = innertube_post(
+        &app,
+        "browse/edit_playlist",
+        json!({ "playlistId": raw_pid, "actions": actions }),
+    )
+    .await?;
+    ensure_mutation_ok(&resp, "No se pudo agregar la canción a la playlist")?;
+
+    let mut added = Vec::new();
+    if let Some(results) = resp.get("playlistEditResults").and_then(|v| v.as_array()) {
+        for entry in results {
+            if let Some(data) = entry.get("playlistEditVideoAddedResultData") {
+                if let Some(vid) = data.get("videoId").and_then(|v| v.as_str()) {
+                    let clean_vid = vid.trim();
+                    if !clean_vid.is_empty() {
+                        let set_id = data
+                            .get("setVideoId")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string());
+                        added.push(YtmPlaylistAddedItem {
+                            video_id: clean_vid.to_string(),
+                            set_video_id: set_id,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if added.is_empty() {
+        added = clean_vids
+            .into_iter()
+            .map(|video_id| YtmPlaylistAddedItem {
+                video_id,
+                set_video_id: None,
+            })
+            .collect();
+    }
+
+    Ok(added)
+}
+
+#[tauri::command]
+pub async fn remove_track_from_ytm_playlist(
+    app: AppHandle,
+    playlist_id: String,
+    video_id: String,
+    set_video_id: Option<String>,
+) -> Result<(), String> {
+    if auth::load_session(&app).is_none() {
+        return Err("Inicia sesión con Google para editar playlists".to_string());
+    }
+    let raw_pid = validate_editable_playlist_id(&playlist_id)?;
+    let clean_vid = video_id.trim();
+    if clean_vid.is_empty() {
+        return Err("Esta pista no tiene identificador de YouTube".to_string());
+    }
+
+    let resolved_set_id = match set_video_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(id) => id.to_string(),
+        None => {
+            let detail = get_ytm_playlist_tracks(app.clone(), normalize_browse_id(&raw_pid)).await?;
+            detail
+                .tracks
+                .into_iter()
+                .find(|t| t.video_id == clean_vid && t.set_video_id.is_some())
+                .and_then(|t| t.set_video_id)
+                .ok_or_else(|| "No se encontró esta canción en la playlist".to_string())?
+        }
+    };
+
+    let resp = innertube_post(
+        &app,
+        "browse/edit_playlist",
+        json!({
+            "playlistId": raw_pid,
+            "actions": [{
+                "action": "ACTION_REMOVE_VIDEO",
+                "removedVideoId": clean_vid,
+                "setVideoId": resolved_set_id
+            }]
+        }),
+    )
+    .await?;
+    ensure_mutation_ok(&resp, "No se pudo quitar la canción de la playlist")?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn update_ytm_playlist(
+    app: AppHandle,
+    playlist_id: String,
+    title: Option<String>,
+    description: Option<String>,
+    privacy_status: Option<String>,
+) -> Result<(), String> {
+    if auth::load_session(&app).is_none() {
+        return Err("Inicia sesión con Google para editar playlists".to_string());
+    }
+    let raw_pid = validate_editable_playlist_id(&playlist_id)?;
+
+    let mut actions: Vec<Value> = Vec::new();
+    if let Some(t) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        actions.push(json!({
+            "action": "ACTION_SET_PLAYLIST_NAME",
+            "playlistName": t
+        }));
+    }
+    if let Some(d) = description {
+        actions.push(json!({
+            "action": "ACTION_SET_PLAYLIST_DESCRIPTION",
+            "playlistDescription": d.trim()
+        }));
+    }
+    if let Some(p) = normalize_privacy_status(privacy_status.as_deref()) {
+        actions.push(json!({
+            "action": "ACTION_SET_PLAYLIST_PRIVACY",
+            "playlistPrivacy": p
+        }));
+    }
+
+    if actions.is_empty() {
+        return Ok(());
+    }
+
+    let resp = innertube_post(
+        &app,
+        "browse/edit_playlist",
+        json!({ "playlistId": raw_pid, "actions": actions }),
+    )
+    .await?;
+    ensure_mutation_ok(&resp, "No se pudo actualizar la playlist")?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn delete_ytm_playlist(app: AppHandle, playlist_id: String) -> Result<(), String> {
+    if auth::load_session(&app).is_none() {
+        return Err("Inicia sesión con Google para eliminar playlists".to_string());
+    }
+    let raw_pid = validate_editable_playlist_id(&playlist_id)?;
+    let resp = innertube_post(&app, "playlist/delete", json!({ "playlistId": raw_pid })).await?;
+    ensure_mutation_ok(&resp, "No se pudo eliminar la playlist")?;
+    Ok(())
+}
+
+fn generate_cpn() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    const ALPHABET: &[u8] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9e3779b97f4a7c15);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut state = nanos ^ seq.wrapping_mul(0xbf58476d1ce4e5b9);
+    if state == 0 {
+        state = 0x94d049bb133111eb;
+    }
+
+    let mut out = String::with_capacity(16);
+    for _ in 0..16 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let idx = (state as usize) & 63;
+        out.push(ALPHABET[idx] as char);
+    }
+    out
+}
+
+fn build_tracking_url(base_url: &str, cpn: &str, extra_params: &str) -> String {
+    let rewritten = if let Some(rest) = base_url.strip_prefix("https://s.youtube.com") {
+        format!("https://music.youtube.com{rest}")
+    } else if let Some(rest) = base_url.strip_prefix("http://s.youtube.com") {
+        format!("https://music.youtube.com{rest}")
+    } else {
+        base_url.to_string()
+    };
+
+    let sep = if rewritten.contains('?') { '&' } else { '?' };
+    format!(
+        "{rewritten}{sep}ver=2&c=WEB_REMIX&cver={}&cpn={cpn}{extra_params}",
+        auth::YTM_CLIENT_VERSION
+    )
+}
+
+async fn send_ytm_tracking_ping(app: &AppHandle, url: &str) {
+    let Some(session) = auth::load_session(app) else {
+        return;
+    };
+    let resp = shared_client()
+        .get(url)
+        .header("Origin", auth::YTM_ORIGIN)
+        .header("Referer", format!("{}/", auth::YTM_ORIGIN))
+        .header("X-Origin", auth::YTM_ORIGIN)
+        .header("X-Youtube-Client-Name", "67")
+        .header("X-Youtube-Client-Version", auth::YTM_CLIENT_VERSION)
+        .header("User-Agent", auth::EDGE_USER_AGENT)
+        .header("Cookie", session.cookie_header)
+        .header("Authorization", auth::generate_sapisidhash(&session.sapisid))
+        .header("X-Goog-AuthUser", "0")
+        .send()
+        .await;
+
+    if let Ok(r) = resp {
+        let set_cookies: Vec<String> = r
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
+            .collect();
+        if !set_cookies.is_empty() {
+            auth::update_session_cookies(app, &set_cookies);
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn report_ytm_playback(app: AppHandle, video_id: String) -> Result<(), String> {
+    let Some(session) = auth::load_session(&app) else {
+        return Ok(());
+    };
+    let clean_vid = video_id.trim();
+    if clean_vid.is_empty()
+        || !clean_vid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Ok(());
+    }
+
+    let payload = json!({
+        "videoId": clean_vid,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+        "context": {
+            "client": {
+                "clientName": "VISIONOS",
+                "clientVersion": "0.1",
+                "osName": "visionOS",
+                "osVersion": "1.3.21O771",
+                "hl": "es"
+            }
+        }
+    });
+
+    let resp = shared_client()
+        .post(format!("{}/youtubei/v1/player?prettyPrint=false", auth::YTM_ORIGIN))
+        .header("Origin", auth::YTM_ORIGIN)
+        .header("Referer", format!("{}/", auth::YTM_ORIGIN))
+        .header("X-Origin", auth::YTM_ORIGIN)
+        .header("X-Youtube-Client-Name", "101")
+        .header("X-Youtube-Client-Version", "0.1")
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+        )
+        .header("Cookie", session.cookie_header)
+        .header("Authorization", auth::generate_sapisidhash(&session.sapisid))
+        .header("X-Goog-AuthUser", "0")
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("Error reportando reproducción: {e}"))?;
+
+    let set_cookies: Vec<String> = resp
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
+        .collect();
+    if !set_cookies.is_empty() {
+        auth::update_session_cookies(&app, &set_cookies);
+    }
+
+    if !resp.status().is_success() {
+        return Ok(());
+    }
+
+    let Ok(val) = resp.json::<Value>().await else {
+        return Ok(());
+    };
+
+    let playback_base = val
+        .pointer("/playbackTracking/videostatsPlaybackUrl/baseUrl")
+        .and_then(|v| v.as_str());
+    let watchtime_base = val
+        .pointer("/playbackTracking/videostatsWatchtimeUrl/baseUrl")
+        .and_then(|v| v.as_str());
+
+    let cpn = generate_cpn();
+    if let Some(base) = playback_base.filter(|s| !s.is_empty()) {
+        let url = build_tracking_url(base, &cpn, "");
+        send_ytm_tracking_ping(&app, &url).await;
+    }
+    if let Some(base) = watchtime_base.filter(|s| !s.is_empty()) {
+        let url = build_tracking_url(
+            base,
+            &cpn,
+            "&st=0&et=10&cmt=10&rt=10&state=playing&muted=0&final=1",
+        );
+        send_ytm_tracking_ping(&app, &url).await;
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn move_track_in_ytm_playlist(
+    app: AppHandle,
+    playlist_id: String,
+    set_video_id: Option<String>,
+    video_id: Option<String>,
+    successor_set_video_id: Option<String>,
+    successor_video_id: Option<String>,
+) -> Result<(), String> {
+    if auth::load_session(&app).is_none() {
+        return Err("Inicia sesión con Google para editar playlists".to_string());
+    }
+    let raw_pid = validate_editable_playlist_id(&playlist_id)?;
+
+    let mut moved_set_id = set_video_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let mut succ_set_id = successor_set_video_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    let needs_succ_lookup = succ_set_id.is_none()
+        && successor_video_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+
+    if moved_set_id.is_none() || needs_succ_lookup {
+        let detail = get_ytm_playlist_tracks(app.clone(), normalize_browse_id(&raw_pid)).await?;
+        if moved_set_id.is_none() {
+            if let Some(vid) = video_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                moved_set_id = detail
+                    .tracks
+                    .iter()
+                    .find(|t| t.video_id == vid && t.set_video_id.is_some())
+                    .and_then(|t| t.set_video_id.clone());
+            }
+        }
+        if needs_succ_lookup {
+            if let Some(svid) = successor_video_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                succ_set_id = detail
+                    .tracks
+                    .iter()
+                    .find(|t| t.video_id == svid && t.set_video_id.is_some())
+                    .and_then(|t| t.set_video_id.clone());
+            }
+        }
+    }
+
+    let Some(moved_id) = moved_set_id else {
+        return Err("No se pudo mover esta canción en la playlist".to_string());
+    };
+
+    let action = if let Some(succ_id) = succ_set_id {
+        json!({
+            "action": "ACTION_MOVE_VIDEO_BEFORE",
+            "setVideoId": moved_id,
+            "movedSetVideoIdSuccessor": succ_id
+        })
+    } else {
+        json!({
+            "action": "ACTION_MOVE_VIDEO_BEFORE",
+            "setVideoId": moved_id
+        })
+    };
+
+    let resp = innertube_post(
+        &app,
+        "browse/edit_playlist",
+        json!({ "playlistId": raw_pid, "actions": [action] }),
+    )
+    .await?;
+    ensure_mutation_ok(&resp, "No se pudo reordenar la playlist")?;
+    Ok(())
+}
+
+fn extract_scored_panel_entries(
+    val: &Value,
+    label: &str,
+    excluded_vids: &HashSet<String>,
+) -> Vec<(YtmTrack, bool, bool)> {
+    let mut panels = Vec::new();
+    collect_keyed_objects(val, "playlistPanelRenderer", &mut panels);
+
+    let panel_entries: Vec<&Value> = panels
+        .iter()
+        .filter_map(|p| p.get("contents").and_then(|c| c.as_array()))
+        .flat_map(|arr| arr.iter())
+        .collect();
+
+    let mut out = Vec::new();
+
+    if !panel_entries.is_empty() {
+        for entry in panel_entries {
+            let chosen = if let Some(wrapper) = entry.get("playlistPanelVideoWrapperRenderer") {
+                let mut group: Vec<&Value> = Vec::new();
+                if let Some(primary) = wrapper
+                    .get("primaryRenderer")
+                    .and_then(|v| v.get("playlistPanelVideoRenderer"))
+                {
+                    group.push(primary);
+                }
+                if let Some(counterparts) = wrapper.get("counterpart").and_then(|v| v.as_array()) {
+                    for cp in counterparts {
+                        if let Some(r) = cp
+                            .get("counterpartRenderer")
+                            .and_then(|v| v.get("playlistPanelVideoRenderer"))
+                        {
+                            group.push(r);
+                        }
+                    }
+                }
+                if group.is_empty() {
+                    continue;
+                }
+                let matches_excluded = group.iter().any(|r| {
+                    r.get("videoId")
+                        .and_then(|v| v.as_str())
+                        .map(|id| excluded_vids.contains(id))
+                        .unwrap_or(false)
+                });
+                if matches_excluded {
+                    continue;
+                }
+                let Some(atv) = group
+                    .into_iter()
+                    .find(|r| extract_music_video_type(r) == Some("MUSIC_VIDEO_TYPE_ATV"))
+                else {
+                    continue;
+                };
+                atv
+            } else if let Some(renderer) = entry.get("playlistPanelVideoRenderer") {
+                if extract_music_video_type(renderer) != Some("MUSIC_VIDEO_TYPE_ATV") {
+                    continue;
+                }
+                renderer
+            } else {
+                continue;
+            };
+
+            let Some(mut track) = extract_panel_track(chosen) else {
+                continue;
+            };
+            if excluded_vids.contains(&track.video_id) {
+                continue;
+            }
+            track.playlist_name = label.to_string();
+            out.push((track, true, false));
+        }
+        return out;
+    }
+
+    let mut renderers = Vec::new();
+    collect_keyed_objects(val, "playlistPanelVideoRenderer", &mut renderers);
+    for renderer in renderers {
+        if extract_music_video_type(renderer) != Some("MUSIC_VIDEO_TYPE_ATV") {
+            continue;
+        }
+        let Some(mut track) = extract_panel_track(renderer) else {
+            continue;
+        };
+        if excluded_vids.contains(&track.video_id) {
+            continue;
+        }
+        track.playlist_name = label.to_string();
+        out.push((track, true, false));
+    }
+    out
+}
+
+fn is_youtube_video_thumbnail(url: &Option<String>) -> bool {
+    let Some(raw) = url.as_deref() else {
+        return false;
+    };
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("i.ytimg.com") || lower.contains("i9.ytimg.com")
+}
+
+fn rank_playlist_recommendations(
+    sources: Vec<(bool, Vec<(YtmTrack, bool, bool)>)>,
+    playlist_artist_keys: &HashSet<String>,
+    excluded_vids: &HashSet<String>,
+    excluded_titles: &HashSet<String>,
+    limit: usize,
+) -> Vec<YtmTrack> {
+    struct RecEntry {
+        track: YtmTrack,
+        score: i32,
+        panel_hits: usize,
+        first_seen: usize,
+        primary_artist_key: String,
+    }
+
+    let mut entries: Vec<RecEntry> = Vec::new();
+    let mut idx_by_vid: HashMap<String, usize> = HashMap::new();
+    let mut seq = 0usize;
+
+    for (is_playlist_radio, list) in sources {
+        let mut seen_in_source = HashSet::new();
+        for (pos, (track, is_atv, is_ugc)) in list.into_iter().enumerate() {
+            if !is_atv || is_ugc || excluded_vids.contains(&track.video_id) {
+                continue;
+            }
+            let title_key = normalize_title_key(&track.title);
+            if !title_key.is_empty() && excluded_titles.contains(&title_key) {
+                continue;
+            }
+            if !seen_in_source.insert(track.video_id.clone()) {
+                continue;
+            }
+            let artist_keys = split_artist_fallback(&track.artist);
+            let matches_artist = artist_keys
+                .iter()
+                .any(|k| !k.is_empty() && playlist_artist_keys.contains(k));
+            let pos_bonus = 20i32.saturating_sub(pos as i32);
+            let atv_bonus = 15;
+            let pl_bonus = if is_playlist_radio { 10 } else { 0 };
+            let artist_bonus = if matches_artist { 22 } else { 0 };
+            let dur_penalty = if track.duration_sec > 720 { -20 } else { 0 };
+
+            if let Some(&idx) = idx_by_vid.get(&track.video_id) {
+                let entry = &mut entries[idx];
+                entry.panel_hits += 1;
+                entry.score += 40 + (if is_playlist_radio { 10 } else { 0 });
+                if entry.track.duration_sec == 0 && track.duration_sec > 0 {
+                    entry.track.duration_sec = track.duration_sec;
+                }
+                if entry.track.thumbnail_url.is_none() && track.thumbnail_url.is_some() {
+                    entry.track.thumbnail_url = track.thumbnail_url;
+                }
+            } else {
+                let primary_artist_key = artist_keys
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| normalize_artist_key(&track.artist));
+                let idx = entries.len();
+                idx_by_vid.insert(track.video_id.clone(), idx);
+                entries.push(RecEntry {
+                    track,
+                    score: pos_bonus + atv_bonus + pl_bonus + artist_bonus + dur_penalty,
+                    panel_hits: 1,
+                    first_seen: seq,
+                    primary_artist_key,
+                });
+                seq += 1;
+            }
+        }
+    }
+
+    entries.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| b.panel_hits.cmp(&a.panel_hits))
+            .then_with(|| a.first_seen.cmp(&b.first_seen))
+    });
+
+    let mut seen_titles = HashSet::new();
+    let mut artist_counts: HashMap<String, usize> = HashMap::new();
+    let mut out: Vec<YtmTrack> = Vec::new();
+    let mut overflow: Vec<YtmTrack> = Vec::new();
+
+    for entry in entries {
+        let title_key = normalize_title_key(&entry.track.title);
+        if !title_key.is_empty() && !seen_titles.insert(title_key) {
+            continue;
+        }
+        let a_key = entry.primary_artist_key;
+        let count = if a_key.is_empty() {
+            0
+        } else {
+            artist_counts.get(&a_key).copied().unwrap_or(0)
+        };
+        if !a_key.is_empty() && count >= 2 {
+            overflow.push(entry.track);
+            continue;
+        }
+        if !a_key.is_empty() {
+            artist_counts.insert(a_key, count + 1);
+        }
+        out.push(entry.track);
+        if out.len() >= limit {
+            return out;
+        }
+    }
+
+    for track in overflow {
+        out.push(track);
+        if out.len() >= limit {
+            break;
+        }
+    }
+
+    out
+}
+
+#[tauri::command]
+pub async fn get_ytm_playlist_recommendations(
+    app: AppHandle,
+    playlist_id: Option<String>,
+    seed_video_ids: Vec<String>,
+    seed_artists: Option<Vec<String>>,
+    exclude_video_ids: Vec<String>,
+    exclude_titles: Option<Vec<String>>,
+) -> Result<Vec<YtmTrack>, String> {
+    let clean_seeds: Vec<String> = seed_video_ids
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+        .collect();
+
+    let mut excluded_vids: HashSet<String> = exclude_video_ids
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    for seed in &clean_seeds {
+        excluded_vids.insert(seed.clone());
+    }
+
+    let mut excluded_titles: HashSet<String> = HashSet::new();
+    for raw_title in exclude_titles.unwrap_or_default() {
+        let key = normalize_title_key(&raw_title);
+        if !key.is_empty() {
+            excluded_titles.insert(key);
+        }
+    }
+
+    let mut playlist_artist_keys: HashSet<String> = HashSet::new();
+    for raw_artist in seed_artists.unwrap_or_default() {
+        for key in split_artist_fallback(&raw_artist) {
+            if !key.is_empty() {
+                playlist_artist_keys.insert(key);
+            }
+        }
+    }
+
+    let mut sources: Vec<(bool, Vec<(YtmTrack, bool, bool)>)> = Vec::new();
+
+    if !clean_seeds.is_empty() {
+        let raw_pid = playlist_id
+            .as_deref()
+            .map(strip_vl_prefix)
+            .filter(|s| s.starts_with("PL"));
+
+        let mut picked: Vec<String> = Vec::new();
+        for idx in [
+            clean_seeds.len() - 1,
+            clean_seeds.len() / 2,
+            0usize,
+        ] {
+            if let Some(vid) = clean_seeds.get(idx) {
+                if !picked.contains(vid) {
+                    picked.push(vid.clone());
+                }
+            }
+        }
+        let s0 = picked.first().cloned();
+        let s1 = picked.get(1).cloned();
+        let s2 = picked.get(2).cloned();
+
+        let (pl_res, s0_res, s1_res, s2_res) = tokio::join!(
+            async {
+                if let Some(pid) = raw_pid {
+                    innertube_post(
+                        &app,
+                        "next",
+                        json!({
+                            "playlistId": format!("RDAMPL{pid}"),
+                            "isAudioOnly": true,
+                            "enablePersistentPlaylistPanel": true
+                        }),
+                    )
+                    .await
+                    .ok()
+                } else {
+                    None
+                }
+            },
+            async {
+                if let Some(vid) = s0 {
+                    innertube_post(
+                        &app,
+                        "next",
+                        json!({
+                            "videoId": vid,
+                            "playlistId": format!("RDAMVM{vid}"),
+                            "isAudioOnly": true,
+                            "enablePersistentPlaylistPanel": true
+                        }),
+                    )
+                    .await
+                    .ok()
+                } else {
+                    None
+                }
+            },
+            async {
+                if let Some(vid) = s1 {
+                    innertube_post(
+                        &app,
+                        "next",
+                        json!({
+                            "videoId": vid,
+                            "playlistId": format!("RDAMVM{vid}"),
+                            "isAudioOnly": true,
+                            "enablePersistentPlaylistPanel": true
+                        }),
+                    )
+                    .await
+                    .ok()
+                } else {
+                    None
+                }
+            },
+            async {
+                if let Some(vid) = s2 {
+                    innertube_post(
+                        &app,
+                        "next",
+                        json!({
+                            "videoId": vid,
+                            "playlistId": format!("RDAMVM{vid}"),
+                            "isAudioOnly": true,
+                            "enablePersistentPlaylistPanel": true
+                        }),
+                    )
+                    .await
+                    .ok()
+                } else {
+                    None
+                }
+            }
+        );
+
+        if let Some(resp) = pl_res {
+            sources.push((
+                true,
+                extract_scored_panel_entries(&resp, "Recomendado", &excluded_vids),
+            ));
+        }
+        for resp in [s0_res, s1_res, s2_res].into_iter().flatten() {
+            sources.push((
+                false,
+                extract_scored_panel_entries(&resp, "Recomendado", &excluded_vids),
+            ));
+        }
+    }
+
+    let mut out = rank_playlist_recommendations(
+        sources,
+        &playlist_artist_keys,
+        &excluded_vids,
+        &excluded_titles,
+        24,
+    );
+
+    if clean_seeds.is_empty() || out.len() < 5 {
+        let mut seen_vids: HashSet<String> = out.iter().map(|t| t.video_id.clone()).collect();
+        let mut seen_titles: HashSet<String> = out
+            .iter()
+            .map(|t| normalize_title_key(&t.title))
+            .filter(|k| !k.is_empty())
+            .collect();
+        if let Ok(home) = get_ytm_home(app.clone()).await {
+            for track in home.quick_picks.into_iter().chain(
+                home.shelves
+                    .into_iter()
+                    .flat_map(|s| s.items.into_iter().filter_map(|i| i.track)),
+            ) {
+                if excluded_vids.contains(&track.video_id)
+                    || is_youtube_video_thumbnail(&track.thumbnail_url)
+                    || !seen_vids.insert(track.video_id.clone())
+                {
+                    continue;
+                }
+                let tk = normalize_title_key(&track.title);
+                if !tk.is_empty() && (excluded_titles.contains(&tk) || !seen_titles.insert(tk)) {
+                    continue;
+                }
+                out.push(track);
+                if out.len() >= 24 {
+                    break;
+                }
+            }
+        }
+    }
+
+    Ok(out)
 }
 
 #[tauri::command]
@@ -2830,6 +4111,7 @@ fn extract_panel_track(renderer: &Value) -> Option<YtmTrack> {
         playlist_name: "Mix automático".to_string(),
         artist_browse_id,
         album_browse_id,
+        set_video_id: None,
     })
 }
 
@@ -4758,16 +6040,39 @@ fn parse_artist_page(browse_val: &Value, browse_id: &str) -> YtmArtistPage {
         .and_then(extract_runs_text)
         .filter(|s| !s.is_empty());
 
-    let subscribers = header
-        .and_then(|h| {
-            h.pointer("/subscriptionButton/subscribeButtonRenderer/longSubscriberCountText")
-                .or_else(|| {
-                    h.pointer("/subscriptionButton/subscribeButtonRenderer/subscriberCountText")
-                })
-                .or_else(|| h.get("subtitle"))
+    let sub_btn = header.and_then(|h| h.pointer("/subscriptionButton/subscribeButtonRenderer"));
+    let subscribers = sub_btn
+        .and_then(|b| {
+            b.get("longSubscriberCountText")
+                .or_else(|| b.get("subscriberCountText"))
         })
+        .or_else(|| header.and_then(|h| h.get("subtitle")))
         .and_then(extract_runs_text)
         .filter(|s| !s.is_empty());
+
+    let subscribed = sub_btn
+        .and_then(|b| b.get("subscribed"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let channel_id = sub_btn
+        .and_then(|b| b.get("channelId"))
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            sub_btn
+                .and_then(|b| b.pointer("/serviceEndpoints/0/subscribeEndpoint/channelIds/0"))
+                .and_then(|v| v.as_str())
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            if normalized.starts_with("UC") {
+                Some(normalized.clone())
+            } else {
+                None
+            }
+        });
 
     let banner_url = header
         .and_then(|h| h.get("thumbnail"))
@@ -4901,6 +6206,8 @@ fn parse_artist_page(browse_val: &Value, browse_id: &str) -> YtmArtistPage {
         songs_browse_id,
         songs_params,
         shelves,
+        subscribed,
+        channel_id,
     }
 }
 
@@ -5402,6 +6709,50 @@ pub async fn get_ytm_artist_page(
 }
 
 #[tauri::command]
+pub async fn set_ytm_artist_subscription(
+    app: AppHandle,
+    cache: State<'_, ArtistPageCache>,
+    channel_id: String,
+    browse_id: Option<String>,
+    subscribed: bool,
+) -> Result<(), String> {
+    if auth::load_session(&app).is_none() {
+        return Err("Inicia sesión con Google para seguir artistas".to_string());
+    }
+    let clean_channel = channel_id.trim();
+    if clean_channel.is_empty() {
+        return Err("No se encontró el canal de este artista".to_string());
+    }
+
+    let endpoint = if subscribed {
+        "subscription/subscribe"
+    } else {
+        "subscription/unsubscribe"
+    };
+    let resp = innertube_post(
+        &app,
+        endpoint,
+        json!({ "channelIds": [clean_channel] }),
+    )
+    .await?;
+    ensure_mutation_ok(&resp, "No se pudo actualizar la suscripción al artista")?;
+
+    let norm_browse = browse_id.as_deref().map(normalize_browse_id);
+    let mut guard = cache.0.lock().await;
+    for (key, page) in guard.iter_mut() {
+        let matches_key = key == clean_channel || norm_browse.as_deref() == Some(key.as_str());
+        let matches_page = page.browse_id == clean_channel
+            || page.channel_id.as_deref() == Some(clean_channel)
+            || norm_browse.as_deref() == Some(page.browse_id.as_str());
+        if matches_key || matches_page {
+            page.subscribed = subscribed;
+        }
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn get_ytm_artist_songs(
     app: AppHandle,
     browse_id: String,
@@ -5739,6 +7090,7 @@ mod tests {
             playlist_name: "Mix automático".to_string(),
             artist_browse_id: None,
             album_browse_id: None,
+            set_video_id: None,
         }
     }
 
@@ -6303,6 +7655,8 @@ mod tests {
                     "monthlyListenerCount": { "runs": [{ "text": "Público mensual: 115 M usuarios" }] },
                     "subscriptionButton": {
                         "subscribeButtonRenderer": {
+                            "subscribed": true,
+                            "channelId": "UC_twice_channel",
                             "subscriberCountText": { "runs": [{ "text": "19.6 M" }] }
                         }
                     },
@@ -6432,6 +7786,8 @@ mod tests {
         assert_eq!(page.name, "TWICE");
         assert_eq!(page.monthly_listeners.as_deref(), Some("Público mensual: 115 M usuarios"));
         assert_eq!(page.subscribers.as_deref(), Some("19.6 M"));
+        assert!(page.subscribed);
+        assert_eq!(page.channel_id.as_deref(), Some("UC_twice_channel"));
         assert!(page.banner_url.as_deref().unwrap_or("").contains("w1920-h800-p-l90-rj"));
         assert_eq!(page.top_songs.len(), 1);
         assert_eq!(page.top_songs[0].play_count_text.as_deref(), Some("1373 M reproducciones"));
@@ -6446,6 +7802,49 @@ mod tests {
         assert_eq!(page.shelves[0].items[0].year, Some(2025));
         assert_eq!(page.shelves[1].kind, "artists");
         assert_eq!(page.shelves[1].items[0].category, "artist");
+    }
+
+    #[test]
+    fn parse_library_artists_page_extracts_subscribed_artists() {
+        let val = json!({
+            "contents": [
+                {
+                    "musicResponsiveListItemRenderer": {
+                        "navigationEndpoint": {
+                            "browseEndpoint": {
+                                "browseId": "MPLAUC_artist_1",
+                                "browseEndpointContextSupportedConfigs": {
+                                    "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ARTIST" }
+                                }
+                            }
+                        },
+                        "flexColumns": [
+                            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "TWICE" }] } } },
+                            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "19.6 M suscriptores" }] } } }
+                        ]
+                    }
+                },
+                {
+                    "musicResponsiveListItemRenderer": {
+                        "navigationEndpoint": {
+                            "browseEndpoint": { "browseId": "UC_artist_1" }
+                        },
+                        "flexColumns": [
+                            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "TWICE" }] } } }
+                        ]
+                    }
+                }
+            ]
+        });
+
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        parse_library_artists_page(&val, &mut seen, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].browse_id, "UC_artist_1");
+        assert_eq!(out[0].category, "artist");
+        assert_eq!(out[0].title, "TWICE");
+        assert!(!out[0].editable);
     }
 
     #[test]
@@ -6692,6 +8091,7 @@ mod tests {
                 playlist_name: "Mix".to_string(),
                 artist_browse_id: None,
                 album_browse_id: None,
+                set_video_id: None,
             },
             YtmTrack {
                 id: "vid_baile_alt".to_string(),
@@ -6704,6 +8104,7 @@ mod tests {
                 playlist_name: "Mix".to_string(),
                 artist_browse_id: None,
                 album_browse_id: None,
+                set_video_id: None,
             },
         ];
 
@@ -6719,6 +8120,7 @@ mod tests {
                 playlist_name: "Mix".to_string(),
                 artist_browse_id: None,
                 album_browse_id: None,
+                set_video_id: None,
             },
             YtmTrack {
                 id: "vid_baile_official".to_string(),
@@ -6731,6 +8133,7 @@ mod tests {
                 playlist_name: "Mix".to_string(),
                 artist_browse_id: None,
                 album_browse_id: None,
+                set_video_id: None,
             },
         ];
 
@@ -6738,5 +8141,305 @@ mod tests {
         assert_eq!(top[0].duration_sec, 237);
         assert_eq!(top[0].album, "DeBÍ TiRAR MáS FOToS");
         assert_eq!(top[1].duration_sec, 367);
+    }
+
+    #[test]
+    fn strip_vl_prefix_and_validate_editable_playlist() {
+        assert_eq!(strip_vl_prefix("VLPLabc123"), "PLabc123");
+        assert_eq!(strip_vl_prefix("PLabc123"), "PLabc123");
+        assert_eq!(strip_vl_prefix("  VLPLxyz  "), "PLxyz");
+        assert!(validate_editable_playlist_id("VLLM").is_err());
+        assert!(validate_editable_playlist_id("VLSE").is_err());
+        assert!(validate_editable_playlist_id("   ").is_err());
+        assert_eq!(validate_editable_playlist_id("VLPLabc123").unwrap(), "PLabc123");
+    }
+
+    #[test]
+    fn parse_two_row_card_marks_owned_playlists_editable() {
+        let owned = json!({
+            "title": { "runs": [{ "text": "Mi Mix" }] },
+            "subtitle": { "runs": [{ "text": "Playlist · 5 temas" }] },
+            "navigationEndpoint": {
+                "browseEndpoint": {
+                    "browseId": "VLPLowned123",
+                    "browseEndpointContextSupportedConfigs": {
+                        "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_PLAYLIST" }
+                    }
+                }
+            },
+            "menu": {
+                "menuRenderer": {
+                    "items": [{
+                        "menuNavigationItemRenderer": {
+                            "navigationEndpoint": {
+                                "confirmDialogEndpoint": {
+                                    "content": {
+                                        "confirmDialogRenderer": {
+                                            "confirmButton": {
+                                                "buttonRenderer": {
+                                                    "command": {
+                                                        "deletePlaylistEndpoint": { "playlistId": "PLowned123" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let card = parse_two_row_card(&owned, "playlist").unwrap();
+        assert!(card.editable);
+
+        let third_party = json!({
+            "title": { "runs": [{ "text": "Top Global" }] },
+            "subtitle": { "runs": [{ "text": "Playlist · YouTube Music" }] },
+            "navigationEndpoint": {
+                "browseEndpoint": {
+                    "browseId": "VLPLother456",
+                    "browseEndpointContextSupportedConfigs": {
+                        "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_PLAYLIST" }
+                    }
+                }
+            },
+            "menu": { "menuRenderer": { "items": [] } }
+        });
+        let other = parse_two_row_card(&third_party, "playlist").unwrap();
+        assert!(!other.editable);
+    }
+
+    #[test]
+    fn parse_list_item_track_extracts_set_video_id() {
+        let from_item_data = json!({
+            "playlistItemData": {
+                "videoId": "vid1",
+                "playlistSetVideoId": "SET123"
+            },
+            "flexColumns": [
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Song 1" }] } } },
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist 1" }] } } }
+            ]
+        });
+        let track = parse_list_item_track(&from_item_data, "Mi Playlist").unwrap();
+        assert_eq!(track.set_video_id.as_deref(), Some("SET123"));
+
+        let from_menu = json!({
+            "playlistItemData": { "videoId": "vid2" },
+            "flexColumns": [
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Song 2" }] } } },
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist 2" }] } } }
+            ],
+            "menu": {
+                "menuRenderer": {
+                    "items": [{
+                        "menuServiceItemRenderer": {
+                            "serviceEndpoint": {
+                                "playlistEditEndpoint": {
+                                    "actions": [{
+                                        "action": "ACTION_REMOVE_VIDEO",
+                                        "removedVideoId": "vid2",
+                                        "setVideoId": "MENUSETP456"
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let track2 = parse_list_item_track(&from_menu, "Mi Playlist").unwrap();
+        assert_eq!(track2.set_video_id.as_deref(), Some("MENUSETP456"));
+    }
+
+    #[test]
+    fn parse_history_sections_groups_tracks_by_date_and_deduplicates_within_section() {
+        let make_item = |vid: &str, title: &str| {
+            json!({
+                "musicResponsiveListItemRenderer": {
+                    "playlistItemData": { "videoId": vid },
+                    "flexColumns": [
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": title }] } } },
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Artist" }] } } }
+                    ]
+                }
+            })
+        };
+        let page = json!({
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [
+                                        {
+                                            "musicShelfRenderer": {
+                                                "title": { "runs": [{ "text": "Hoy" }] },
+                                                "contents": [
+                                                    make_item("vid1", "Song 1"),
+                                                    make_item("vid1", "Song 1"),
+                                                    make_item("vid2", "Song 2")
+                                                ]
+                                            }
+                                        },
+                                        {
+                                            "musicShelfRenderer": {
+                                                "title": { "runs": [{ "text": "Ayer" }] },
+                                                "contents": [
+                                                    make_item("vid1", "Song 1")
+                                                ]
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+
+        let sections = parse_history_sections(&[page]);
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].title, "Hoy");
+        assert_eq!(sections[0].tracks.len(), 2);
+        assert_eq!(sections[1].title, "Ayer");
+        assert_eq!(sections[1].tracks.len(), 1);
+        assert_eq!(sections[1].tracks[0].video_id, "vid1");
+    }
+
+    #[test]
+    fn build_tracking_url_and_generate_cpn_format() {
+        let cpn = generate_cpn();
+        assert_eq!(cpn.len(), 16);
+        assert!(cpn
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+
+        let with_query = build_tracking_url(
+            "https://s.youtube.com/api/stats/playback?ns=yt&docid=abc",
+            "CPN123",
+            "",
+        );
+        assert!(with_query.starts_with("https://music.youtube.com/api/stats/playback?ns=yt&docid=abc&ver=2&c=WEB_REMIX&cver="));
+        assert!(with_query.contains("&cpn=CPN123"));
+
+        let watchtime = build_tracking_url(
+            "http://s.youtube.com/api/stats/watchtime",
+            "CPN456",
+            "&st=0&et=5&cmt=5&final=1",
+        );
+        assert!(watchtime.starts_with("https://music.youtube.com/api/stats/watchtime?ver=2&c=WEB_REMIX&cver="));
+        assert!(watchtime.ends_with("&cpn=CPN456&st=0&et=5&cmt=5&final=1"));
+    }
+
+    #[test]
+    fn rank_playlist_recommendations_prioritizes_cooccurring_and_playlist_artists() {
+        let mk = |vid: &str, title: &str, artist: &str, dur: u64| YtmTrack {
+            id: vid.to_string(),
+            video_id: vid.to_string(),
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: String::new(),
+            duration_sec: dur,
+            thumbnail_url: None,
+            playlist_name: "Recomendado".to_string(),
+            artist_browse_id: None,
+            album_browse_id: None,
+            set_video_id: None,
+        };
+
+        let sources = vec![
+            (
+                true,
+                vec![
+                    (mk("vid_co", "Shared Hit", "Artist A", 200), true, false),
+                    (mk("vid_ugc", "Random Cover", "Unknown", 200), false, true),
+                    (mk("vid_a1", "Song A1", "Artist A", 200), true, false),
+                    (mk("vid_a2", "Song A2", "Artist A", 200), true, false),
+                    (mk("vid_a3", "Song A3", "Artist A", 200), true, false),
+                    (mk("vid_b", "Song B", "Artist B", 210), true, false),
+                ],
+            ),
+            (
+                false,
+                vec![
+                    (mk("vid_co", "Shared Hit", "Artist A", 200), true, false),
+                    (mk("vid_c", "Song C", "Artist C", 195), true, false),
+                    (mk("vid_d", "Song D", "Artist D", 205), true, false),
+                    (mk("vid_dup_title", "Excluded Song (Video)", "Artist D", 200), true, false),
+                    (mk("vid_long", "1 Hour Mix", "Artist C", 3600), false, false),
+                ],
+            ),
+        ];
+
+        let artist_keys: HashSet<String> = ["artist a".to_string()].into_iter().collect();
+        let excluded: HashSet<String> = HashSet::new();
+        let excluded_titles: HashSet<String> =
+            ["excluded song".to_string()].into_iter().collect();
+
+        let ranked =
+            rank_playlist_recommendations(sources, &artist_keys, &excluded, &excluded_titles, 5);
+        assert_eq!(ranked[0].video_id, "vid_co");
+        assert!(ranked.iter().take(4).any(|t| t.video_id == "vid_b"));
+        assert!(ranked.iter().any(|t| t.video_id == "vid_c"));
+        assert!(ranked.iter().filter(|t| t.artist == "Artist A").count() <= 2);
+        assert!(ranked.iter().all(|t| t.video_id != "vid_ugc"));
+        assert!(ranked.iter().all(|t| t.video_id != "vid_dup_title"));
+    }
+
+    #[test]
+    fn extract_scored_panel_entries_picks_atv_counterpart_and_skips_omv_only() {
+        let mk_r = |vid: &str, title: &str, mv_type: &str| {
+            json!({
+                "playlistPanelVideoRenderer": {
+                    "videoId": vid,
+                    "title": { "runs": [{ "text": title }] },
+                    "shortBylineText": { "runs": [{ "text": "Myke Towers" }] },
+                    "navigationEndpoint": {
+                        "watchEndpoint": {
+                            "watchEndpointMusicSupportedConfigs": {
+                                "watchEndpointMusicConfig": { "musicVideoType": mv_type }
+                            }
+                        }
+                    }
+                }
+            })
+        };
+
+        let val = json!({
+            "contents": {
+                "playlistPanelRenderer": {
+                    "contents": [
+                        {
+                            "playlistPanelVideoWrapperRenderer": {
+                                "primaryRenderer": mk_r("omv_1", "Si Se Da (Remix)", "MUSIC_VIDEO_TYPE_OMV"),
+                                "counterpart": [{
+                                    "counterpartRenderer": mk_r("atv_1", "Si Se Da (Remix)", "MUSIC_VIDEO_TYPE_ATV")
+                                }]
+                            }
+                        },
+                        {
+                            "playlistPanelVideoWrapperRenderer": {
+                                "primaryRenderer": mk_r("omv_in_pl", "Ya En Playlist", "MUSIC_VIDEO_TYPE_OMV"),
+                                "counterpart": [{
+                                    "counterpartRenderer": mk_r("atv_in_pl", "Ya En Playlist", "MUSIC_VIDEO_TYPE_ATV")
+                                }]
+                            }
+                        },
+                        mk_r("omv_only", "Solo Video", "MUSIC_VIDEO_TYPE_OMV"),
+                        mk_r("atv_direct", "Audio Directo", "MUSIC_VIDEO_TYPE_ATV")
+                    ]
+                }
+            }
+        });
+
+        let excluded: HashSet<String> = ["omv_in_pl".to_string()].into_iter().collect();
+        let entries = extract_scored_panel_entries(&val, "Recomendado", &excluded);
+        let vids: Vec<&str> = entries.iter().map(|(t, _, _)| t.video_id.as_str()).collect();
+        assert_eq!(vids, vec!["atv_1", "atv_direct"]);
     }
 }

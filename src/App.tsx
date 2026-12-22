@@ -9,6 +9,7 @@ import { ArtistView } from "./components/ArtistView";
 import { ConnectionOverlay } from "./components/ConnectionOverlay";
 import { ExpandedPlayerView } from "./components/ExpandedPlayerView";
 import { FullscreenLyrics } from "./components/FullscreenLyrics";
+import { HistoryView } from "./components/HistoryView";
 import { HomeView } from "./components/HomeView";
 import { LibraryFilter, LibrarySidebar } from "./components/LibrarySidebar";
 import { LiquidGlassDefs } from "./components/LiquidGlassDefs";
@@ -16,6 +17,10 @@ import { LoginView } from "./components/LoginView";
 import { NowPlayingPanel } from "./components/NowPlayingPanel";
 import { PlayerDock } from "./components/PlayerDock";
 import { LibrarySort, PlaylistContextMenu } from "./components/PlaylistContextMenu";
+import {
+  PlaylistEditorModal,
+  PlaylistEditorModalState,
+} from "./components/PlaylistEditorModal";
 import { SearchView } from "./components/SearchView";
 import { SettingsModal } from "./components/SettingsModal";
 import { TopHeader, YtmAccount } from "./components/TopHeader";
@@ -28,6 +33,7 @@ import {
   LyricLine,
   MixCard,
   PlaylistItem,
+  PlaylistPrivacy,
   QUICK_ACCESS,
   TODAY_MIXES,
   Track,
@@ -55,6 +61,7 @@ import {
   savePlaybackSession,
 } from "./data/appSettings";
 import {
+  HistorySection,
   HomeShelf,
   SearchFilter,
   YtmArtistPageDto,
@@ -64,17 +71,27 @@ import {
   dtoToMixCard,
   dtoToPlaylistItem,
   dtoToTrack,
+  addTracksToYtmPlaylist,
+  createYtmPlaylist,
+  deleteYtmPlaylist,
   getLyrics,
   getYtmArtistPage,
+  getYtmHistory,
   getYtmHome,
   getYtmLibrary,
+  getYtmPlaylistRecommendations,
   getYtmPlaylistTracks,
   getYtmRadioMix,
   getYtmTrackInfo,
+  moveTrackInYtmPlaylist,
+  removeTrackFromYtmPlaylist,
+  reportYtmPlayback,
   resolveAudioStream,
   searchYtm,
   searchYtmMore,
+  setYtmArtistSubscription,
   setYtmLikeStatus,
+  updateYtmPlaylist,
 } from "./services/ytmusic";
 import {
   MiniPlayerQueuePayload,
@@ -149,6 +166,39 @@ interface NavEntry {
   activeBrowseItem: PlaylistItem | null;
   activeArtist: ActiveArtistRef | null;
   expandedShelf: HomeShelf | null;
+  historyOpen: boolean;
+}
+
+function mergeRecentSessionIntoHistory(
+  sections: HistorySection[],
+  recent: { track: Track; playedAt: number }[],
+): HistorySection[] {
+  const now = Date.now();
+  const fresh = recent.filter((item) => now - item.playedAt < 120_000);
+  if (fresh.length === 0) return sections;
+
+  const isTodayTitle = (title: string) => {
+    const lower = title.trim().toLowerCase();
+    return lower === "hoy" || lower === "today";
+  };
+
+  const todayIdx = sections.findIndex((s) => isTodayTitle(s.title));
+  const existingToday = todayIdx >= 0 ? sections[todayIdx] : null;
+  const seen = new Set<string>();
+  const mergedTracks: Track[] = [];
+  for (const t of [...fresh.map((f) => f.track), ...(existingToday?.tracks ?? [])]) {
+    const key = t.videoId || t.id;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    mergedTracks.push(t);
+  }
+
+  if (todayIdx >= 0) {
+    return sections.map((sec, idx) =>
+      idx === todayIdx ? { ...sec, tracks: mergedTracks } : sec,
+    );
+  }
+  return [{ title: "Hoy", tracks: mergedTracks }, ...sections];
 }
 
 const HOME_NAV_ENTRY: NavEntry = {
@@ -160,6 +210,7 @@ const HOME_NAV_ENTRY: NavEntry = {
   activeBrowseItem: null,
   activeArtist: null,
   expandedShelf: null,
+  historyOpen: false,
 };
 
 function buildNavKey(state: {
@@ -170,11 +221,15 @@ function buildNavKey(state: {
   activePlaylistId: string | null;
   activeArtist: ActiveArtistRef | null;
   expandedShelf: HomeShelf | null;
+  historyOpen: boolean;
 }): string {
   if (state.expandedPlayerOpen) return "expanded";
   const trimmedQuery = state.searchQuery.trim();
   if (trimmedQuery.length > 0) {
     return `search::${state.searchFilter}::${trimmedQuery.toLowerCase()}`;
+  }
+  if (state.historyOpen) {
+    return "history";
   }
   if (state.activeArtist) {
     return `artist::${state.activeArtist.browseId}`;
@@ -200,7 +255,6 @@ interface StartPlaybackOptions {
   contextQueue?: Track[];
   queueIndex?: number;
   mode?: QueueMode;
-  openExpanded?: boolean;
   initialSeekSec?: number;
 }
 
@@ -242,6 +296,10 @@ export function App() {
   const [mixes, setMixes] = useState<MixCard[]>(TODAY_MIXES);
   const [homeShelves, setHomeShelves] = useState<HomeShelf[]>([]);
   const [expandedShelf, setExpandedShelf] = useState<HomeShelf | null>(null);
+  const [historyOpen, setHistoryOpen] = useState<boolean>(false);
+  const [historySections, setHistorySections] = useState<HistorySection[]>([]);
+  const [historyLoading, setHistoryLoading] = useState<boolean>(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [playHistory, setPlayHistory] = useState<PlayHistoryEntry[]>(() =>
     loadPlayHistory(),
   );
@@ -253,6 +311,7 @@ export function App() {
   const [artistPagesById, setArtistPagesById] = useState<Record<string, YtmArtistPageDto>>({});
   const [artistLoading, setArtistLoading] = useState<boolean>(false);
   const [artistError, setArtistError] = useState<string | null>(null);
+  const [artistSubPendingId, setArtistSubPendingId] = useState<string | null>(null);
   const [ytmTracksByBrowseId, setYtmTracksByBrowseId] = useState<Record<string, Track[]>>({});
   const [ytmMetaByBrowseId, setYtmMetaByBrowseId] = useState<
     Record<
@@ -264,10 +323,29 @@ export function App() {
         artistName?: string;
         artistBrowseId?: string;
         description?: string;
+        editable?: boolean;
+        privacy?: PlaylistPrivacy;
       }
     >
   >({});
   const [playlistLoading, setPlaylistLoading] = useState<boolean>(false);
+  const [playlistModal, setPlaylistModal] =
+    useState<PlaylistEditorModalState | null>(null);
+  const [playlistMutationPending, setPlaylistMutationPending] =
+    useState<boolean>(false);
+  const [playlistEditMode, setPlaylistEditMode] = useState<boolean>(false);
+  const [playlistRecsPool, setPlaylistRecsPool] = useState<Track[]>([]);
+  const [playlistRecsLoading, setPlaylistRecsLoading] = useState<boolean>(false);
+  const openNextPlaylistInEditRef = useRef<boolean>(false);
+  const playlistRecsSeenRef = useRef<Set<string>>(new Set());
+  const playlistRecsReqRef = useRef<number>(0);
+  const recentSessionPlaysRef = useRef<{ track: Track; playedAt: number }[]>([]);
+  const playbackReportTimerRef = useRef<number | null>(null);
+  const lastRecsSeedRef = useRef<{ playlistKey: string; hadSeeds: boolean; seedKey: string }>({
+    playlistKey: "",
+    hadSeeds: false,
+    seedKey: "",
+  });
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>("all");
   const [librarySort, setLibrarySort] = useState<LibrarySort>(() => {
     try {
@@ -538,6 +616,30 @@ export function App() {
     }
     lastRecordedPlayRef.current = { vid, at: now };
 
+    recentSessionPlaysRef.current = [
+      { track, playedAt: now },
+      ...recentSessionPlaysRef.current.filter((e) => (e.track.videoId || e.track.id) !== vid),
+    ].slice(0, 25);
+    setHistorySections((prev) =>
+      mergeRecentSessionIntoHistory(prev, recentSessionPlaysRef.current),
+    );
+    if (playbackReportTimerRef.current !== null) {
+      window.clearTimeout(playbackReportTimerRef.current);
+      playbackReportTimerRef.current = null;
+    }
+    if (accountConnectedRef.current && isTauriRuntime()) {
+      playbackReportTimerRef.current = window.setTimeout(() => {
+        playbackReportTimerRef.current = null;
+        if (
+          accountConnectedRef.current &&
+          isTauriRuntime() &&
+          currentTrackRef.current.videoId === vid
+        ) {
+          void reportYtmPlayback(vid).catch(() => {});
+        }
+      }, 2500);
+    }
+
     setPlayHistory((prev) => {
       const idx = prev.findIndex((e) => e.track.videoId === vid || e.track.id === track.id);
       let next: PlayHistoryEntry[];
@@ -726,6 +828,7 @@ export function App() {
           remoteItems = [
             ...libRes.playlists.map(dtoToPlaylistItem),
             ...libRes.albums.map(dtoToPlaylistItem),
+            ...(libRes.artists ?? []).map(dtoToPlaylistItem),
           ];
           if (remoteItems.length > 0) {
             setPlaylists((prev) => {
@@ -1314,13 +1417,6 @@ export function App() {
       setAudioDurationSec(track.durationSec);
       if (!forceYtDlp && track.videoId) {
         recordTrackPlay(track);
-      }
-      if (
-        options?.openExpanded &&
-        appSettingsRef.current.autoOpenExpanded &&
-        !lyricsFullscreenOpenRef.current
-      ) {
-        setExpandedPlayerOpen(true);
       }
 
       if (!track.videoId) {
@@ -2177,6 +2273,19 @@ export function App() {
     setLyricsLines([]);
     setLikedIds([]);
     setYtmTracksByBrowseId({});
+    setArtistPagesById({});
+    setActiveArtist(null);
+    setHistoryOpen(false);
+    setHistorySections([]);
+    setHistoryError(null);
+    recentSessionPlaysRef.current = [];
+    if (playbackReportTimerRef.current !== null) {
+      window.clearTimeout(playbackReportTimerRef.current);
+      playbackReportTimerRef.current = null;
+    }
+    setPlaylistEditMode(false);
+    setPlaylistRecsPool([]);
+    playlistRecsSeenRef.current.clear();
     setInitialSynced(false);
     setSessionNeedsLogin(false);
 
@@ -2278,6 +2387,7 @@ export function App() {
     async (browseId: string, name: string, thumbnailUrl?: string) => {
       setSearchQuery("");
       setExpandedShelf(null);
+      setHistoryOpen(false);
       setActivePlaylistId(null);
       setActiveBrowseItem(null);
       setExpandedPlayerOpen(false);
@@ -2334,6 +2444,7 @@ export function App() {
 
     setSearchQuery("");
     setExpandedShelf(null);
+    setHistoryOpen(false);
     setActiveArtist(null);
     if (!autoPlay) {
       setExpandedPlayerOpen(false);
@@ -2355,10 +2466,13 @@ export function App() {
           .map((id) => pool.find((t) => t.id === id))
           .filter((t): t is Track => Boolean(t));
         if (localTracks[0]) {
-          void startTrackPlayback(localTracks[0], {
+          const startIdx =
+            shuffleRef.current && localTracks.length > 1
+              ? Math.floor(Math.random() * localTracks.length)
+              : 0;
+          void startTrackPlayback(localTracks[startIdx], {
             contextQueue: localTracks,
-            queueIndex: 0,
-            openExpanded: true,
+            queueIndex: startIdx,
           });
         }
       }
@@ -2379,14 +2493,19 @@ export function App() {
             artistName: cachedMeta.artistName ?? prev.artistName,
             artistBrowseId: cachedMeta.artistBrowseId ?? prev.artistBrowseId,
             description: cachedMeta.description ?? prev.description,
+            editable: cachedMeta.editable ?? prev.editable,
+            privacy: cachedMeta.privacy ?? prev.privacy,
           };
         });
       }
       if (autoPlay && cached[0]) {
-        void startTrackPlayback(cached[0], {
+        const startIdx =
+          shuffleRef.current && cached.length > 1
+            ? Math.floor(Math.random() * cached.length)
+            : 0;
+        void startTrackPlayback(cached[startIdx], {
           contextQueue: cached,
-          queueIndex: 0,
-          openExpanded: true,
+          queueIndex: startIdx,
         });
       } else {
         cached.slice(0, 4).forEach((t) => void prefetchTrackStream(t, false));
@@ -2425,8 +2544,21 @@ export function App() {
           artistName: detail.artistName || undefined,
           artistBrowseId: detail.artistBrowseId || undefined,
           description: detail.description || undefined,
+          editable: Boolean(detail.editable),
+          privacy: detail.privacy ?? undefined,
         },
       }));
+      setPlaylists((prev) =>
+        prev.map((p) => {
+          if (p.browseId !== item.browseId) return p;
+          return {
+            ...p,
+            description: detail.description ?? p.description,
+            editable: Boolean(detail.editable) || Boolean(p.editable),
+            privacy: detail.privacy ?? p.privacy,
+          };
+        }),
+      );
       setActiveBrowseItem((prev) => {
         if (!prev || prev.browseId !== item.browseId) return prev;
         return {
@@ -2437,13 +2569,18 @@ export function App() {
           artistName: detail.artistName || prev.artistName,
           artistBrowseId: detail.artistBrowseId || prev.artistBrowseId,
           description: detail.description || prev.description,
+          editable: Boolean(detail.editable) || Boolean(prev.editable),
+          privacy: detail.privacy ?? prev.privacy,
         };
       });
       if (autoPlay && tracks[0]) {
-        void startTrackPlayback(tracks[0], {
+        const startIdx =
+          shuffleRef.current && tracks.length > 1
+            ? Math.floor(Math.random() * tracks.length)
+            : 0;
+        void startTrackPlayback(tracks[startIdx], {
           contextQueue: tracks,
-          queueIndex: 0,
-          openExpanded: true,
+          queueIndex: startIdx,
         });
       } else {
         tracks.slice(0, 4).forEach((t) => void prefetchTrackStream(t, false));
@@ -2528,6 +2665,7 @@ export function App() {
       setActiveBrowseItem(null);
       setActiveArtist(null);
       setExpandedShelf(null);
+      setHistoryOpen(false);
       setSearchFilter("artists");
       setSearchQuery(artistTitle);
       return;
@@ -2576,6 +2714,7 @@ export function App() {
       setActiveBrowseItem(null);
       setActiveArtist(null);
       setExpandedShelf(null);
+      setHistoryOpen(false);
       setSearchFilter("albums");
       setSearchQuery(`${albumTitle} ${track.artist.split(",")[0]?.trim() || ""}`.trim());
       return;
@@ -2596,7 +2735,6 @@ export function App() {
         const realPool = homeTracks.filter((t) => Boolean(t.videoId));
         void startTrackPlayback(firstReal, {
           contextQueue: realPool,
-          openExpanded: true,
         });
         return;
       }
@@ -2608,7 +2746,6 @@ export function App() {
       if (homeTracks[0]) {
         void startTrackPlayback(homeTracks[0], {
           contextQueue: homeTracks,
-          openExpanded: true,
         });
       }
       return;
@@ -2639,25 +2776,372 @@ export function App() {
       void startTrackPlayback(found, {
         contextQueue: [found],
         mode: "radio",
-        openExpanded: true,
       });
     }
   };
 
   const handleCreatePlaylist = () => {
-    const num = playlists.length;
+    setPlaylistModal({ mode: "create", seedTrack: null });
+  };
+
+  const handleOpenEditPlaylist = (playlist: PlaylistItem) => {
+    const isSameActive =
+      selectedPlaylist &&
+      (selectedPlaylist.id === playlist.id ||
+        (playlist.browseId && selectedPlaylist.browseId === playlist.browseId));
+    if (isSameActive) {
+      setPlaylistEditMode(true);
+      return;
+    }
+    openNextPlaylistInEditRef.current = true;
+    void openPlaylistOrBrowseItem(playlist, false);
+    setPlaylistEditMode(true);
+  };
+
+  const handleSubmitCreatePlaylist = async (data: {
+    title: string;
+    description: string;
+    privacyStatus: PlaylistPrivacy;
+    seedTrack?: Track | null;
+  }) => {
+    const { title, description, privacyStatus, seedTrack } = data;
+
+    if (account.connected && isTauriRuntime()) {
+      setPlaylistMutationPending(true);
+      try {
+        const videoIds = seedTrack?.videoId ? [seedTrack.videoId] : undefined;
+        const createdDto = await createYtmPlaylist({
+          title,
+          description,
+          privacyStatus,
+          videoIds,
+        });
+        const createdItem: PlaylistItem = {
+          ...dtoToPlaylistItem(createdDto),
+          description: description || undefined,
+          editable: true,
+          privacy: privacyStatus,
+          thumbnailUrl: seedTrack?.thumbnailUrl ?? createdDto.thumbnailUrl ?? undefined,
+          trackIds: [],
+        };
+        const createdBid = createdItem.browseId || createdItem.id;
+
+        setPlaylists((prev) => {
+          const likes = prev.filter((p) => p.pinnedLikes);
+          const rest = prev.filter((p) => !p.pinnedLikes && p.id !== createdItem.id);
+          return [...likes, createdItem, ...rest];
+        });
+        setYtmTracksByBrowseId((prev) => ({
+          ...prev,
+          [createdBid]: seedTrack ? [seedTrack] : [],
+        }));
+        setYtmMetaByBrowseId((prev) => ({
+          ...prev,
+          [createdBid]: {
+            title: createdItem.title,
+            subtitle: createdItem.subtitle,
+            thumbnailUrl: createdItem.thumbnailUrl,
+            description: createdItem.description,
+            editable: true,
+            privacy: privacyStatus,
+          },
+        }));
+
+        if (seedTrack) {
+          void getYtmPlaylistTracks(createdBid)
+            .then((detail) => {
+              const refreshed = detail.tracks.map(dtoToTrack);
+              setYtmTracksByBrowseId((prev) => ({
+                ...prev,
+                [createdBid]: refreshed,
+              }));
+            })
+            .catch(() => {});
+        } else {
+          openNextPlaylistInEditRef.current = true;
+          setActiveBrowseItem(null);
+          setActiveArtist(null);
+          setExpandedShelf(null);
+          setHistoryOpen(false);
+          setActivePlaylistId(createdItem.id);
+          setPlaylistEditMode(true);
+        }
+
+        setPlaylistModal(null);
+        showToast(
+          seedTrack ? `Agregada a ${createdItem.title}` : `Creada "${createdItem.title}"`,
+        );
+      } catch (err) {
+        showToast(formatErrorMessage(err, "No se pudo crear la playlist"));
+      } finally {
+        setPlaylistMutationPending(false);
+      }
+      return;
+    }
+
     const nextItem: PlaylistItem = {
       id: `local-${Date.now()}`,
-      title: `Nueva Playlist ${num}`,
-      subtitle: "Playlist · 0 temas",
+      title,
+      description: description || undefined,
+      subtitle: seedTrack ? "Playlist · 1 tema" : "Playlist · 0 temas",
       category: "playlist",
-      coverGradient: `linear-gradient(135deg, ${theme.accent} 0%, ${theme.secondary} 100%)`,
-      trackIds: [],
+      coverGradient:
+        seedTrack?.coverGradient ??
+        `linear-gradient(135deg, ${theme.accent} 0%, ${theme.secondary} 100%)`,
+      thumbnailUrl: seedTrack?.thumbnailUrl,
+      editable: true,
+      trackIds: seedTrack ? [seedTrack.id] : [],
     };
     setPlaylists((prev) => [...prev, nextItem]);
+    if (seedTrack) {
+      setYtmTracksByBrowseId((prev) => ({
+        ...prev,
+        [nextItem.id]: [seedTrack],
+      }));
+    } else {
+      openNextPlaylistInEditRef.current = true;
+      setActiveBrowseItem(null);
+      setActiveArtist(null);
+      setExpandedShelf(null);
+      setHistoryOpen(false);
+      setActivePlaylistId(nextItem.id);
+      setPlaylistEditMode(true);
+    }
+    setPlaylistModal(null);
+    showToast(seedTrack ? `Agregada a ${nextItem.title}` : `Creada "${nextItem.title}"`);
+  };
+
+  const handleSubmitEditPlaylist = async (
+    playlist: PlaylistItem,
+    patch: {
+      title: string;
+      description: string;
+      privacyStatus?: PlaylistPrivacy;
+    },
+  ) => {
+    const browseId = playlist.browseId;
+    if (browseId && account.connected && isTauriRuntime()) {
+      setPlaylistMutationPending(true);
+      try {
+        await updateYtmPlaylist(browseId, {
+          title: patch.title,
+          description: patch.description,
+          privacyStatus: patch.privacyStatus,
+        });
+      } catch (err) {
+        showToast(formatErrorMessage(err, "No se pudo actualizar la playlist"));
+        setPlaylistMutationPending(false);
+        return;
+      } finally {
+        setPlaylistMutationPending(false);
+      }
+    }
+
+    const nextDesc = patch.description || undefined;
+    const nextPrivacy = patch.privacyStatus ?? playlist.privacy;
+    setPlaylists((prev) =>
+      prev.map((p) =>
+        p.id === playlist.id || (browseId && p.browseId === browseId)
+          ? { ...p, title: patch.title, description: nextDesc, privacy: nextPrivacy }
+          : p,
+      ),
+    );
+    if (browseId) {
+      setYtmMetaByBrowseId((prev) => ({
+        ...prev,
+        [browseId]: {
+          ...prev[browseId],
+          title: patch.title,
+          description: nextDesc,
+          privacy: nextPrivacy,
+          editable: true,
+        },
+      }));
+    }
+    setActiveBrowseItem((prev) =>
+      prev && (prev.id === playlist.id || (browseId && prev.browseId === browseId))
+        ? { ...prev, title: patch.title, description: nextDesc, privacy: nextPrivacy }
+        : prev,
+    );
+    setPlaylistModal(null);
+    showToast("Playlist actualizada");
+  };
+
+  const handleConfirmDeletePlaylist = async (playlist: PlaylistItem) => {
+    const browseId = playlist.browseId;
+    if (browseId && account.connected && isTauriRuntime()) {
+      setPlaylistMutationPending(true);
+      try {
+        await deleteYtmPlaylist(browseId);
+      } catch (err) {
+        showToast(formatErrorMessage(err, "No se pudo eliminar la playlist"));
+        setPlaylistMutationPending(false);
+        return;
+      } finally {
+        setPlaylistMutationPending(false);
+      }
+    }
+
+    setPlaylists((prev) =>
+      prev.filter((p) => p.id !== playlist.id && (!browseId || p.browseId !== browseId)),
+    );
+    setPinnedLibraryIds((prev) => {
+      const next = prev.filter((id) => id !== playlist.id);
+      try {
+        localStorage.setItem("soniq.pinnedLibraryIds", JSON.stringify(next));
+      } catch {
+        // Sin almacenamiento local disponible
+      }
+      return next;
+    });
+    const cacheKey = browseId || playlist.id;
+    setYtmTracksByBrowseId((prev) => {
+      if (!(cacheKey in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[cacheKey];
+      return copy;
+    });
+    if (browseId) {
+      setYtmMetaByBrowseId((prev) => {
+        if (!(browseId in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[browseId];
+        return copy;
+      });
+    }
+    if (
+      activePlaylistId === playlist.id ||
+      (browseId && activeBrowseItem?.browseId === browseId)
+    ) {
+      setActivePlaylistId(null);
+      setActiveBrowseItem(null);
+    }
+    setPlaylistModal(null);
+    showToast("Playlist eliminada");
+  };
+
+  const loadYtmHistory = useCallback(async (notifySuccess = false) => {
+    if (!accountConnectedRef.current || !isTauriRuntime()) {
+      setHistorySections([]);
+      setHistoryError(null);
+      return;
+    }
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const res = await getYtmHistory();
+      const mapped = (res.sections ?? []).map((section) => ({
+        title: section.title,
+        tracks: section.tracks.map(dtoToTrack),
+      }));
+      setHistorySections(
+        mergeRecentSessionIntoHistory(mapped, recentSessionPlaysRef.current),
+      );
+      if (notifySuccess) {
+        showToast("Historial actualizado");
+      }
+    } catch (err) {
+      if (isNetworkError(err)) {
+        enterOfflineMode();
+        return;
+      }
+      setHistoryError(
+        formatErrorMessage(err, "No se pudo cargar el historial de YouTube Music"),
+      );
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [enterOfflineMode, showToast]);
+
+  const handleOpenHistory = useCallback(() => {
+    setExpandedPlayerOpen(false);
+    setSearchQuery("");
+    setExpandedShelf(null);
+    setActivePlaylistId(null);
     setActiveBrowseItem(null);
-    setActivePlaylistId(nextItem.id);
-    showToast(`Creada "${nextItem.title}"`);
+    setActiveArtist(null);
+    setHistoryOpen(true);
+    void loadYtmHistory();
+  }, [loadYtmHistory]);
+
+  const handleToggleSubscribeArtist = async (artist: YtmArtistPageDto) => {
+    if (!account.connected || !isTauriRuntime()) {
+      showToast("Inicia sesión con Google para seguir artistas");
+      return;
+    }
+    const channelId = artist.channelId || artist.browseId;
+    if (!channelId || artistSubPendingId === artist.browseId) return;
+
+    const nextSubscribed = !artist.subscribed;
+    const prevArtistPages = artistPagesById;
+    const prevPlaylists = playlists;
+    const prevSaved = savedLibraryItemsRef.current;
+
+    setArtistPagesById((prev) => {
+      const next: Record<string, YtmArtistPageDto> = {};
+      for (const [k, page] of Object.entries(prev)) {
+        const matches =
+          k === artist.browseId ||
+          k === channelId ||
+          page.browseId === artist.browseId ||
+          page.channelId === channelId;
+        next[k] = matches ? { ...page, subscribed: nextSubscribed } : page;
+      }
+      return next;
+    });
+
+    if (nextSubscribed) {
+      const artistKey = artist.browseId || channelId;
+      const alreadyInList = playlists.some(
+        (p) => (p.browseId || p.id) === artistKey || (p.browseId || p.id) === channelId,
+      );
+      if (!alreadyInList) {
+        const artistItem: PlaylistItem = {
+          id: artistKey,
+          browseId: artistKey,
+          title: artist.name,
+          subtitle: artist.subscribers || "Artista",
+          category: "artist",
+          coverGradient: `linear-gradient(135deg, ${theme.accent} 0%, ${theme.secondary} 100%)`,
+          thumbnailUrl: artist.avatarUrl ?? undefined,
+          pinnedLikes: false,
+          editable: false,
+          trackIds: [],
+        };
+        setPlaylists((prev) => [...prev, artistItem]);
+      }
+    } else {
+      const matchesArtist = (p: PlaylistItem) => {
+        const key = p.browseId || p.id;
+        return key === artist.browseId || key === channelId;
+      };
+      setPlaylists((prev) => prev.filter((p) => !matchesArtist(p)));
+      if (prevSaved.some(matchesArtist)) {
+        const nextSaved = prevSaved.filter((p) => !matchesArtist(p));
+        savedLibraryItemsRef.current = nextSaved;
+        setSavedLibraryItems(nextSaved);
+        saveLibraryItems(nextSaved);
+      }
+    }
+
+    setArtistSubPendingId(artist.browseId);
+    try {
+      await setYtmArtistSubscription(channelId, nextSubscribed, artist.browseId);
+      showToast(
+        nextSubscribed
+          ? `Siguiendo a ${artist.name}`
+          : `Dejaste de seguir a ${artist.name}`,
+      );
+    } catch (err) {
+      setArtistPagesById(prevArtistPages);
+      setPlaylists(prevPlaylists);
+      savedLibraryItemsRef.current = prevSaved;
+      setSavedLibraryItems(prevSaved);
+      saveLibraryItems(prevSaved);
+      showToast(formatErrorMessage(err, "No se pudo actualizar la suscripción"));
+    } finally {
+      setArtistSubPendingId(null);
+    }
   };
 
   const handleToggleLike = (track: Track = currentTrack) => {
@@ -2868,7 +3352,6 @@ export function App() {
         contextQueue: [track],
         queueIndex: 0,
         mode: "radio",
-        openExpanded: true,
       });
       showToast(`Radio iniciada con "${track.title}"`);
 
@@ -2983,47 +3466,132 @@ export function App() {
     showToast("Quitada de la cola");
   };
 
+  const isTrackInPlaylist = useCallback(
+    (track: Track, playlist: PlaylistItem): boolean => {
+      const trackKey = track.videoId || track.id;
+      if (playlist.browseId) {
+        const loaded = ytmTracksByBrowseId[playlist.browseId];
+        if (!loaded) return false;
+        return loaded.some((t) => (t.videoId || t.id) === trackKey);
+      }
+      if (playlist.trackIds.includes(track.id)) return true;
+      const localTracks = ytmTracksByBrowseId[playlist.id];
+      return Boolean(localTracks?.some((t) => (t.videoId || t.id) === trackKey));
+    },
+    [ytmTracksByBrowseId],
+  );
+
   const handleToggleTrackInPlaylist = (track: Track, playlistId: string) => {
     const target = playlists.find((p) => p.id === playlistId);
     if (!target) return;
-    const exists = target.trackIds.includes(track.id);
 
-    setPlaylists((prev) =>
-      prev.map((p) => {
-        if (p.id !== playlistId) return p;
-        const nextIds = exists
-          ? p.trackIds.filter((id) => id !== track.id)
-          : [...p.trackIds, track.id];
-        return {
-          ...p,
-          trackIds: nextIds,
-          subtitle: formatPlaylistSubtitle(p, nextIds.length),
-        };
-      }),
-    );
+    if (!target.browseId) {
+      const exists = isTrackInPlaylist(track, target);
+      setPlaylists((prev) =>
+        prev.map((p) => {
+          if (p.id !== playlistId) return p;
+          const nextIds = exists
+            ? p.trackIds.filter((id) => id !== track.id)
+            : p.trackIds.includes(track.id)
+              ? p.trackIds
+              : [...p.trackIds, track.id];
+          return {
+            ...p,
+            trackIds: nextIds,
+            subtitle: formatPlaylistSubtitle(p, nextIds.length),
+          };
+        }),
+      );
+      setYtmTracksByBrowseId((prev) => {
+        const curr = prev[playlistId] ?? [];
+        const trackKey = track.videoId || track.id;
+        const next = exists
+          ? curr.filter((t) => (t.videoId || t.id) !== trackKey)
+          : curr.some((t) => (t.videoId || t.id) === trackKey)
+            ? curr
+            : [...curr, track];
+        return { ...prev, [playlistId]: next };
+      });
+      showToast(exists ? `Quitada de ${target.title}` : `Agregada a ${target.title}`);
+      return;
+    }
 
-    showToast(
-      exists ? `Quitada de ${target.title}` : `Agregada a ${target.title}`,
-    );
+    if (!account.connected || !isTauriRuntime()) {
+      showToast("Inicia sesión con Google para editar playlists de YouTube Music");
+      return;
+    }
+    const videoId = track.videoId;
+    if (!videoId) {
+      showToast("Esta pista no tiene identificador de YouTube");
+      return;
+    }
+
+    const browseId = target.browseId;
+    const cachedList = ytmTracksByBrowseId[browseId];
+    const existing = cachedList?.find((t) => (t.videoId || t.id) === videoId);
+    const exists = Boolean(existing);
+    const prevTracksSnapshot = cachedList;
+    const prevPlaylistsSnapshot = playlists;
+
+    if (cachedList) {
+      const nextList = exists
+        ? cachedList.filter((t) => (t.videoId || t.id) !== videoId)
+        : [...cachedList, track];
+      setYtmTracksByBrowseId((prev) => ({
+        ...prev,
+        [browseId]: nextList,
+      }));
+      setPlaylists((prev) =>
+        prev.map((p) =>
+          p.id === target.id
+            ? { ...p, subtitle: formatPlaylistSubtitle(p, nextList.length) }
+            : p,
+        ),
+      );
+    }
+
+    showToast(exists ? `Quitada de ${target.title}` : `Agregada a ${target.title}`);
+
+    const rollback = (err: unknown, fallback: string) => {
+      setYtmTracksByBrowseId((prev) => {
+        if (prevTracksSnapshot === undefined) {
+          const copy = { ...prev };
+          delete copy[browseId];
+          return copy;
+        }
+        return { ...prev, [browseId]: prevTracksSnapshot };
+      });
+      setPlaylists(prevPlaylistsSnapshot);
+      showToast(formatErrorMessage(err, fallback));
+    };
+
+    if (exists) {
+      void removeTrackFromYtmPlaylist(browseId, videoId, existing?.setVideoId).catch(
+        (err) => rollback(err, "No se pudo quitar la canción de la playlist"),
+      );
+      return;
+    }
+
+    void addTracksToYtmPlaylist(browseId, [videoId])
+      .then((added) => {
+        const setVideoId = added.find((a) => a.videoId === videoId)?.setVideoId;
+        if (!setVideoId) return;
+        setYtmTracksByBrowseId((prev) => {
+          const curr = prev[browseId];
+          if (!curr) return prev;
+          return {
+            ...prev,
+            [browseId]: curr.map((t) =>
+              t.videoId === videoId ? { ...t, setVideoId } : t,
+            ),
+          };
+        });
+      })
+      .catch((err) => rollback(err, "No se pudo agregar la canción a la playlist"));
   };
 
   const handleCreatePlaylistWithTrack = (track: Track) => {
-    const num = playlists.length;
-    const nextItem: PlaylistItem = {
-      id: `local-${Date.now()}`,
-      title: `Nueva Playlist ${num}`,
-      subtitle: "Playlist · 1 tema",
-      category: "playlist",
-      coverGradient: track.coverGradient,
-      thumbnailUrl: track.thumbnailUrl,
-      trackIds: [track.id],
-    };
-    setPlaylists((prev) => [...prev, nextItem]);
-    setYtmTracksByBrowseId((prev) => ({
-      ...prev,
-      [nextItem.id]: [track],
-    }));
-    showToast(`Agregada a ${nextItem.title}`);
+    setPlaylistModal({ mode: "create", seedTrack: track });
   };
 
   const handleShareTrack = (track: Track) => {
@@ -3200,26 +3768,22 @@ export function App() {
   };
 
   const handleDeleteLocalPlaylist = (item: PlaylistItem) => {
-    setPlaylists((prev) => prev.filter((p) => p.id !== item.id));
-    setPinnedLibraryIds((prev) => {
-      const next = prev.filter((id) => id !== item.id);
-      try {
-        localStorage.setItem("soniq.pinnedLibraryIds", JSON.stringify(next));
-      } catch {
-        // Sin almacenamiento local disponible
-      }
-      return next;
-    });
-    if (activePlaylistId === item.id) {
-      setActivePlaylistId(null);
-    }
-    showToast("Playlist eliminada");
+    setPlaylistModal({ mode: "delete", playlist: item });
   };
 
   const selectedPlaylist = useMemo(() => {
-    if (activeBrowseItem) return activeBrowseItem;
-    return playlists.find((p) => p.id === activePlaylistId) ?? null;
-  }, [activeBrowseItem, activePlaylistId, playlists]);
+    const base =
+      activeBrowseItem ?? playlists.find((p) => p.id === activePlaylistId) ?? null;
+    if (!base?.browseId) return base;
+    const meta = ytmMetaByBrowseId[base.browseId];
+    if (!meta) return base;
+    return {
+      ...base,
+      description: base.description ?? meta.description,
+      editable: base.editable ?? meta.editable,
+      privacy: base.privacy ?? meta.privacy,
+    };
+  }, [activeBrowseItem, activePlaylistId, playlists, ytmMetaByBrowseId]);
 
   const playlistTracks = useMemo(() => {
     if (!selectedPlaylist) return [];
@@ -3227,11 +3791,268 @@ export function App() {
       return ytmTracksByBrowseId[selectedPlaylist.browseId] ?? [];
     }
     const ids = selectedPlaylist.pinnedLikes ? likedIds : selectedPlaylist.trackIds;
-    const pool = [...homeTracks, ...queue];
+    const localStored = ytmTracksByBrowseId[selectedPlaylist.id] ?? [];
+    const pool = [...localStored, ...homeTracks, ...queue];
     return ids
       .map((id) => pool.find((t) => t.id === id))
       .filter((t): t is Track => Boolean(t));
   }, [homeTracks, likedIds, queue, selectedPlaylist, ytmTracksByBrowseId]);
+
+  const loadPlaylistRecommendations = useCallback(
+    async (playlist: PlaylistItem, currentTracks: Track[], rotate = false) => {
+      const reqId = playlistRecsReqRef.current + 1;
+      playlistRecsReqRef.current = reqId;
+      const existingIds = new Set(
+        currentTracks.map((t) => t.videoId || t.id).filter(Boolean),
+      );
+
+      if (!account.connected || !isTauriRuntime()) {
+        const localPool = [...homeTracks, ...queue].filter((t) => {
+          const k = t.videoId || t.id;
+          return k && !existingIds.has(k) && (!rotate || !playlistRecsSeenRef.current.has(k));
+        });
+        const unique: Track[] = [];
+        const seen = new Set<string>();
+        for (const t of localPool) {
+          const k = t.videoId || t.id;
+          if (!k || seen.has(k)) continue;
+          seen.add(k);
+          unique.push(t);
+        }
+        if (rotate && unique.length === 0) {
+          playlistRecsSeenRef.current.clear();
+          const fallback = [...homeTracks, ...queue].filter(
+            (t) => !existingIds.has(t.videoId || t.id),
+          );
+          setPlaylistRecsPool(fallback.slice(0, 20));
+          return;
+        }
+        unique.slice(0, 5).forEach((t) => playlistRecsSeenRef.current.add(t.videoId || t.id));
+        setPlaylistRecsPool(unique.slice(0, 20));
+        return;
+      }
+
+      setPlaylistRecsLoading(true);
+      try {
+        const seedVideoIds = currentTracks
+          .map((t) => t.videoId)
+          .filter((v): v is string => Boolean(v));
+        const seedArtists = Array.from(
+          new Set(
+            currentTracks
+              .map((t) => t.artist)
+              .filter((a) => Boolean(a && a !== "YouTube Music")),
+          ),
+        );
+        const excludeSet = new Set<string>(existingIds);
+        if (rotate) {
+          playlistRecsSeenRef.current.forEach((id) => excludeSet.add(id));
+        }
+        const excludeTitles = currentTracks.map((t) => t.title).filter(Boolean);
+        let dtos = await getYtmPlaylistRecommendations({
+          playlistId: playlist.browseId,
+          seedVideoIds,
+          seedArtists,
+          excludeVideoIds: Array.from(excludeSet),
+          excludeTitles,
+        });
+        if (playlistRecsReqRef.current !== reqId) return;
+        if (rotate && dtos.length === 0) {
+          playlistRecsSeenRef.current.clear();
+          dtos = await getYtmPlaylistRecommendations({
+            playlistId: playlist.browseId,
+            seedVideoIds,
+            seedArtists,
+            excludeVideoIds: Array.from(existingIds),
+            excludeTitles,
+          });
+          if (playlistRecsReqRef.current !== reqId) return;
+        }
+        const tracks = dtos.map(dtoToTrack);
+        tracks.slice(0, 5).forEach((t) => {
+          const k = t.videoId || t.id;
+          if (k) playlistRecsSeenRef.current.add(k);
+        });
+        setPlaylistRecsPool(tracks);
+      } catch {
+        if (playlistRecsReqRef.current === reqId) {
+          setPlaylistRecsPool([]);
+        }
+      } finally {
+        if (playlistRecsReqRef.current === reqId) {
+          setPlaylistRecsLoading(false);
+        }
+      }
+    },
+    [account.connected, homeTracks, queue],
+  );
+
+  const selectedPlaylistKey = selectedPlaylist
+    ? `${selectedPlaylist.browseId || selectedPlaylist.id}`
+    : "";
+  const isSelectedPlaylistEditable = Boolean(
+    selectedPlaylist &&
+      !selectedPlaylist.pinnedLikes &&
+      selectedPlaylist.category === "playlist" &&
+      (Boolean(selectedPlaylist.editable) || !selectedPlaylist.browseId),
+  );
+  const selectedPlaylistRef = useRef<PlaylistItem | null>(selectedPlaylist);
+  selectedPlaylistRef.current = selectedPlaylist;
+  const playlistTracksRef = useRef<Track[]>(playlistTracks);
+  playlistTracksRef.current = playlistTracks;
+
+  useEffect(() => {
+    if (!selectedPlaylistKey) {
+      setPlaylistEditMode(false);
+      setPlaylistRecsPool([]);
+      playlistRecsSeenRef.current.clear();
+      return;
+    }
+    if (openNextPlaylistInEditRef.current) {
+      openNextPlaylistInEditRef.current = false;
+      setPlaylistEditMode(true);
+    } else {
+      setPlaylistEditMode(false);
+    }
+    setPlaylistRecsPool([]);
+    playlistRecsSeenRef.current.clear();
+  }, [selectedPlaylistKey]);
+
+  const playlistSeedKey = useMemo(
+    () =>
+      playlistTracks
+        .map((t) => t.videoId || t.id)
+        .filter(Boolean)
+        .slice(-6)
+        .join(","),
+    [playlistTracks],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (playbackReportTimerRef.current !== null) {
+        window.clearTimeout(playbackReportTimerRef.current);
+        playbackReportTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!selectedPlaylistKey || !isSelectedPlaylistEditable || playlistLoading) {
+      return;
+    }
+    const target = selectedPlaylistRef.current;
+    if (!target) return;
+    const prev = lastRecsSeedRef.current;
+    const hadSeeds = playlistTracksRef.current.length > 0;
+    const playlistChanged = prev.playlistKey !== selectedPlaylistKey;
+    const gainedFirstSeeds = !playlistChanged && !prev.hadSeeds && hadSeeds;
+    if (!playlistChanged && !gainedFirstSeeds) {
+      return;
+    }
+    lastRecsSeedRef.current = {
+      playlistKey: selectedPlaylistKey,
+      hadSeeds,
+      seedKey: playlistSeedKey,
+    };
+    if (gainedFirstSeeds) {
+      playlistRecsSeenRef.current.clear();
+    }
+    void loadPlaylistRecommendations(target, playlistTracksRef.current, false);
+  }, [
+    selectedPlaylistKey,
+    isSelectedPlaylistEditable,
+    playlistLoading,
+    playlistSeedKey,
+    loadPlaylistRecommendations,
+  ]);
+
+  const handleRefreshPlaylistRecommendations = () => {
+    if (!selectedPlaylist) return;
+    const remaining = playlistRecsPool.slice(5);
+    if (remaining.length >= 5) {
+      remaining.slice(0, 5).forEach((t) => {
+        const k = t.videoId || t.id;
+        if (k) playlistRecsSeenRef.current.add(k);
+      });
+      setPlaylistRecsPool(remaining);
+      return;
+    }
+    void loadPlaylistRecommendations(selectedPlaylist, playlistTracks, true);
+  };
+
+  const handleAddRecommendedTrack = (track: Track, playlist: PlaylistItem) => {
+    const targetKey = track.videoId || track.id;
+    handleToggleTrackInPlaylist(track, playlist.id);
+    setPlaylistRecsPool((prev) => {
+      const next = prev.filter((t) => (t.videoId || t.id) !== targetKey);
+      if (next.length < 5) {
+        void loadPlaylistRecommendations(playlist, [...playlistTracks, track], true);
+      }
+      return next;
+    });
+  };
+
+  const handleReorderPlaylistTracks = (
+    playlist: PlaylistItem,
+    fromIndex: number,
+    toIndex: number,
+  ) => {
+    if (fromIndex === toIndex) return;
+    const current = playlist.browseId
+      ? (ytmTracksByBrowseId[playlist.browseId] ?? [])
+      : playlistTracks;
+    if (
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= current.length ||
+      toIndex >= current.length
+    ) {
+      return;
+    }
+    const next = [...current];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
+
+    if (!playlist.browseId) {
+      const nextIds = next.map((t) => t.id);
+      setPlaylists((prev) =>
+        prev.map((p) => (p.id === playlist.id ? { ...p, trackIds: nextIds } : p)),
+      );
+      setYtmTracksByBrowseId((prev) => ({
+        ...prev,
+        [playlist.id]: next,
+      }));
+      return;
+    }
+
+    if (!account.connected || !isTauriRuntime()) {
+      showToast("Inicia sesión con Google para reordenar playlists");
+      return;
+    }
+
+    const browseId = playlist.browseId;
+    const prevSnapshot = current;
+    setYtmTracksByBrowseId((prev) => ({
+      ...prev,
+      [browseId]: next,
+    }));
+
+    const successor = next[toIndex + 1];
+    void moveTrackInYtmPlaylist({
+      playlistId: browseId,
+      setVideoId: moved.setVideoId,
+      videoId: moved.videoId,
+      successorSetVideoId: successor?.setVideoId,
+      successorVideoId: successor?.videoId,
+    }).catch((err) => {
+      setYtmTracksByBrowseId((prev) => ({
+        ...prev,
+        [browseId]: prevSnapshot,
+      }));
+      showToast(formatErrorMessage(err, "No se pudo reordenar la playlist"));
+    });
+  };
 
   const currentLyricOffset = lyricOffsets[currentTrack.id] ?? 0;
 
@@ -3275,6 +4096,7 @@ export function App() {
       activePlaylistId,
       activeArtist,
       expandedShelf,
+      historyOpen,
     });
     const nextEntry: NavEntry = {
       key,
@@ -3285,6 +4107,7 @@ export function App() {
       activeBrowseItem,
       activeArtist,
       expandedShelf,
+      historyOpen,
     };
 
     const currHistory = navHistoryRef.current;
@@ -3328,6 +4151,7 @@ export function App() {
     activeBrowseItem,
     activeArtist,
     expandedShelf,
+    historyOpen,
   ]);
 
   const restoreNavEntry = useCallback((entry: NavEntry) => {
@@ -3342,6 +4166,7 @@ export function App() {
     setActiveBrowseItem(entry.activeBrowseItem);
     setActiveArtist(entry.activeArtist);
     setExpandedShelf(entry.expandedShelf);
+    setHistoryOpen(entry.historyOpen);
   }, []);
 
   const handleNavBack = useCallback(() => {
@@ -3736,16 +4561,28 @@ export function App() {
               if (val.trim()) {
                 setExpandedPlayerOpen(false);
                 setExpandedShelf(null);
+                setHistoryOpen(false);
                 setActivePlaylistId(null);
                 setActiveBrowseItem(null);
                 setActiveArtist(null);
               }
             }}
             searchInputRef={searchInputRef}
+            isHomeActive={
+              !isSearching &&
+              !historyOpen &&
+              !activeArtist &&
+              !selectedPlaylist &&
+              !expandedShelf &&
+              !expandedPlayerOpen
+            }
+            isHistoryActive={historyOpen && !isSearching && !expandedPlayerOpen}
+            onOpenHistory={handleOpenHistory}
             onGoHome={() => {
               setExpandedPlayerOpen(false);
               setSearchQuery("");
               setExpandedShelf(null);
+              setHistoryOpen(false);
               setActivePlaylistId(null);
               setActiveBrowseItem(null);
               setActiveArtist(null);
@@ -3802,7 +4639,7 @@ export function App() {
           onFilterChange={setLibraryFilter}
           sortBy={librarySort}
           pinnedIds={pinnedLibraryIds}
-          selectedId={activePlaylistId}
+          selectedId={activeArtist?.browseId ?? activePlaylistId}
           activeMenuPlaylistId={
             playlistContextMenu?.source !== "card"
               ? (playlistContextMenu?.playlist?.id ?? null)
@@ -3891,12 +4728,11 @@ export function App() {
                       null)
                     : null
                 }
-                onPlayTrack={(track, contextTracks, idx) =>
+                onPlayTrack={(track) =>
                   void startTrackPlayback(track, {
-                    contextQueue: contextTracks ?? [track],
-                    queueIndex: idx,
-                    mode: contextTracks && contextTracks.length > 1 ? "collection" : "radio",
-                    openExpanded: true,
+                    contextQueue: [track],
+                    queueIndex: 0,
+                    mode: "collection",
                   })
                 }
                 onOpenBrowseItem={(item) => void openPlaylistOrBrowseItem(item, false)}
@@ -3907,6 +4743,37 @@ export function App() {
                 onPrefetchTrack={schedulePrefetchTrack}
                 onCancelPrefetch={cancelPrefetchTrack}
               />
+            ) : historyOpen ? (
+              <HistoryView
+                sections={historySections}
+                loading={historyLoading}
+                error={historyError}
+                connected={account.connected}
+                currentTrackId={currentTrack.id}
+                likedSet={likedSet}
+                activeMenuTrackId={activeMenuTrackId}
+                onConnectAccount={() => void handleLoginGoogle(false)}
+                onRefresh={() => void loadYtmHistory(true)}
+                onBackToHome={() => {
+                  setHistoryOpen(false);
+                  setExpandedShelf(null);
+                  setActivePlaylistId(null);
+                  setActiveBrowseItem(null);
+                  setActiveArtist(null);
+                }}
+                onPlayTrack={(track, contextTracks, idx) => {
+                  const isListPlay = Boolean(contextTracks && contextTracks.length > 1);
+                  void startTrackPlayback(track, {
+                    contextQueue: isListPlay ? contextTracks : [track],
+                    queueIndex: isListPlay ? (idx ?? 0) : 0,
+                    mode: "collection",
+                  });
+                }}
+                onToggleLike={handleToggleLike}
+                onOpenTrackMenu={(e, track) => openTrackMenu(e, track, null, false)}
+                onPrefetchTrack={schedulePrefetchTrack}
+                onCancelPrefetch={cancelPrefetchTrack}
+              />
             ) : activeArtist ? (
               <ArtistView
                 artistPage={artistPagesById[activeArtist.browseId] ?? null}
@@ -3914,6 +4781,10 @@ export function App() {
                 fallbackThumbnail={activeArtist.thumbnailUrl}
                 loading={artistLoading}
                 error={artistError}
+                connected={account.connected}
+                subscribing={Boolean(
+                  activeArtist && artistSubPendingId === activeArtist.browseId,
+                )}
                 currentTrackId={currentTrack.id}
                 likedSet={likedSet}
                 activeMenuTrackId={activeMenuTrackId}
@@ -3924,12 +4795,11 @@ export function App() {
                       null)
                     : null
                 }
-                onPlayTrack={(track, contextTracks, idx) =>
+                onPlayTrack={(track) =>
                   void startTrackPlayback(track, {
-                    contextQueue: contextTracks ?? [track],
-                    queueIndex: idx,
-                    mode: contextTracks && contextTracks.length > 1 ? "collection" : "radio",
-                    openExpanded: true,
+                    contextQueue: [track],
+                    queueIndex: 0,
+                    mode: "collection",
                   })
                 }
                 onShuffleArtist={(tracks) => {
@@ -3941,7 +4811,6 @@ export function App() {
                     contextQueue: tracks,
                     queueIndex: idx,
                     mode: "collection",
-                    openExpanded: true,
                   });
                 }}
                 onStartArtistMix={(seedTrack) =>
@@ -3949,11 +4818,11 @@ export function App() {
                     contextQueue: [seedTrack],
                     queueIndex: 0,
                     mode: "radio",
-                    openExpanded: true,
                   })
                 }
                 onOpenBrowseItem={(item) => void openPlaylistOrBrowseItem(item, false)}
                 onToggleLike={handleToggleLike}
+                onToggleSubscribe={(artist) => void handleToggleSubscribeArtist(artist)}
                 onOpenTrackMenu={(e, track) => openTrackMenu(e, track, null, false)}
                 onOpenCardMenu={(e, item) => openPlaylistMenu(e, item, false, "card")}
                 onPrefetchTrack={schedulePrefetchTrack}
@@ -3970,6 +4839,18 @@ export function App() {
                 selectedPlaylist={selectedPlaylist}
                 playlistTracks={playlistTracks}
                 playlistLoading={playlistLoading}
+                shuffle={shuffle}
+                onShufflePlaylist={(tracks) => {
+                  if (tracks.length === 0) return;
+                  shuffleRef.current = true;
+                  setShuffle(true);
+                  const idx = Math.floor(Math.random() * tracks.length);
+                  void startTrackPlayback(tracks[idx], {
+                    contextQueue: tracks,
+                    queueIndex: idx,
+                    mode: "collection",
+                  });
+                }}
                 likedCount={likedIds.length}
                 likedSet={likedSet}
                 connected={account.connected}
@@ -3988,15 +4869,26 @@ export function App() {
                   setActiveBrowseItem(null);
                 }}
                 onOpenShelf={setExpandedShelf}
-                onPlayTrack={(track, contextTracks, idx) =>
+                onPlayTrack={(track, contextTracks, idx) => {
+                  if (selectedPlaylist) {
+                    void startTrackPlayback(track, {
+                      contextQueue: contextTracks ?? playlistTracks,
+                      queueIndex: idx,
+                      mode: "collection",
+                    });
+                    return;
+                  }
                   void startTrackPlayback(track, {
-                    contextQueue: contextTracks,
-                    queueIndex: idx,
-                    mode:
-                      selectedPlaylist || (contextTracks && contextTracks.length > 1)
-                        ? "collection"
-                        : "radio",
-                    openExpanded: true,
+                    contextQueue: [track],
+                    queueIndex: 0,
+                    mode: "collection",
+                  });
+                }}
+                onPreviewTrack={(track) =>
+                  void startTrackPlayback(track, {
+                    contextQueue: [track],
+                    queueIndex: 0,
+                    mode: "collection",
                   })
                 }
                 onPlayMix={handlePlayMix}
@@ -4007,7 +4899,6 @@ export function App() {
                       contextQueue: tracks,
                       queueIndex: 0,
                       mode: "collection",
-                      openExpanded: true,
                     });
                   }
                 }}
@@ -4026,6 +4917,22 @@ export function App() {
                   setSearchQuery(name.split(",")[0]?.trim() || name);
                 }}
                 onToggleLike={handleToggleLike}
+                onEditPlaylist={handleOpenEditPlaylist}
+                playlistEditMode={playlistEditMode}
+                playlistSaving={playlistMutationPending}
+                onTogglePlaylistEditMode={setPlaylistEditMode}
+                onSavePlaylistInline={(playlist, patch) =>
+                  handleSubmitEditPlaylist(playlist, patch)
+                }
+                onDeletePlaylist={handleDeleteLocalPlaylist}
+                onRemoveTrackFromPlaylist={(track, playlist) =>
+                  handleToggleTrackInPlaylist(track, playlist.id)
+                }
+                onReorderPlaylistTracks={handleReorderPlaylistTracks}
+                playlistRecommendations={playlistRecsPool}
+                playlistRecsLoading={playlistRecsLoading}
+                onRefreshPlaylistRecommendations={handleRefreshPlaylistRecommendations}
+                onAddRecommendedTrack={handleAddRecommendedTrack}
                 onOpenTrackMenu={(e, track, playlist) =>
                   openTrackMenu(e, track, playlist, false)
                 }
@@ -4149,7 +5056,6 @@ export function App() {
               if (idx >= 0) {
                 void startTrackPlayback(queue[idx], {
                   queueIndex: idx,
-                  openExpanded: true,
                 });
                 return;
               }
@@ -4158,14 +5064,13 @@ export function App() {
               void startTrackPlayback(track, {
                 contextQueue: playlistTracks,
                 mode: "collection",
-                openExpanded: true,
               });
               return;
             }
             void startTrackPlayback(track, {
               contextQueue: [track],
-              mode: "radio",
-              openExpanded: true,
+              queueIndex: 0,
+              mode: "collection",
             });
           }}
           onPlayNext={handlePlayNext}
@@ -4175,6 +5080,7 @@ export function App() {
           onToggleTrackInPlaylist={handleToggleTrackInPlaylist}
           onCreatePlaylistWithTrack={handleCreatePlaylistWithTrack}
           onRemoveFromCurrentPlaylist={handleToggleTrackInPlaylist}
+          isTrackInPlaylist={isTrackInPlaylist}
           onRemoveFromQueue={handleRemoveFromQueue}
           onGoToArtist={(track) => void handleGoToArtist(track)}
           onGoToAlbum={(track) => void handleGoToAlbum(track)}
@@ -4239,6 +5145,7 @@ export function App() {
             onToggleLibrary={handleToggleLibraryItem}
             onChangeSort={handleChangeLibrarySort}
             onSharePlaylist={handleSharePlaylist}
+            onEditPlaylist={handleOpenEditPlaylist}
             onDeleteLocalPlaylist={handleDeleteLocalPlaylist}
             onCreatePlaylist={handleCreatePlaylist}
             onSyncLibrary={() => void syncAccountData(true)}
@@ -4248,6 +5155,20 @@ export function App() {
             </>
           )}
         </>
+      )}
+
+      {playlistModal && (
+        <PlaylistEditorModal
+          state={playlistModal}
+          connected={account.connected}
+          pending={playlistMutationPending}
+          onClose={() => {
+            if (!playlistMutationPending) setPlaylistModal(null);
+          }}
+          onCreate={(data) => void handleSubmitCreatePlaylist(data)}
+          onEdit={(playlist, patch) => void handleSubmitEditPlaylist(playlist, patch)}
+          onDelete={(playlist) => void handleConfirmDeletePlaylist(playlist)}
+        />
       )}
 
       {settingsOpen && (

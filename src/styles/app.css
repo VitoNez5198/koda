@@ -781,6 +781,7 @@ input:focus-visible {
   font-size: 11px;
   font-weight: 500;
   color: var(--text-secondary);
+  flex-shrink: 0;
   white-space: nowrap;
   flex-shrink: 0;
   transition: background-color 0.15s ease, color 0.15s ease;
@@ -1350,6 +1351,7 @@ input:focus-visible {
 
 .playlist-view-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin-top: 10px;
@@ -1390,19 +1392,38 @@ input:focus-visible {
 }
 
 .secondary-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   padding: 8px 16px;
   border-radius: 9999px;
   background: var(--surface-pill);
   border: 1px solid var(--border-subtle);
   font-size: 13px;
   font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
   color: var(--text-primary);
   transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
-.secondary-pill-btn:hover {
+.secondary-pill-btn .material-symbol {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.secondary-pill-btn:hover:not(:disabled) {
   background: #333744;
   border-color: rgba(255, 255, 255, 0.22);
+}
+
+.secondary-pill-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .primary-cta:disabled {
@@ -4814,6 +4835,41 @@ input:focus-visible {
   backdrop-filter: blur(10px);
 }
 
+.artist-follow-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border-radius: 9999px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(10px);
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.artist-follow-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.artist-follow-btn--active {
+  color: var(--accent-soft-ink);
+  background: color-mix(in oklab, var(--accent) 24%, rgba(255, 255, 255, 0.08));
+  border-color: color-mix(in oklab, var(--accent) 55%, rgba(255, 255, 255, 0.16));
+}
+
+.artist-follow-btn--active:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--accent) 32%, rgba(255, 255, 255, 0.1));
+}
+
+.artist-follow-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
 .artist-loading-row {
   display: inline-flex;
   align-items: center;
@@ -5471,6 +5527,478 @@ input:focus-visible {
   opacity: 0.6;
   cursor: default;
 }
+
+.playlist-modal {
+  width: min(440px, 100%);
+  display: flex;
+  flex-direction: column;
+  border-radius: 22px;
+  background: rgba(20, 24, 34, 0.94);
+  border: 1px solid var(--border-glass);
+  box-shadow:
+    0 28px 68px rgba(0, 0, 0, 0.66),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  overflow: hidden;
+}
+
+.playlist-modal__form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px 20px;
+}
+
+.playlist-modal__message {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.playlist-modal__seed {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.playlist-modal__seed-cover {
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.playlist-modal__seed-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.playlist-modal__seed-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.playlist-modal__seed-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.playlist-modal__field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.playlist-modal__label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.playlist-modal__input,
+.playlist-modal__textarea {
+  width: 100%;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(10, 12, 18, 0.56);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13.5px;
+  padding: 10px 12px;
+  outline: none;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.playlist-modal__input:focus,
+.playlist-modal__textarea:focus {
+  border-color: color-mix(in oklab, var(--accent) 70%, white 10%);
+  background: rgba(10, 12, 18, 0.72);
+}
+
+.playlist-modal__textarea {
+  resize: vertical;
+  min-height: 76px;
+}
+
+.playlist-modal__privacy {
+  width: 100%;
+  display: flex;
+}
+
+.playlist-modal__privacy .settings-segmented__btn {
+  flex: 1 1 0;
+}
+
+.playlist-modal__footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.danger-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 10px 20px;
+  border-radius: 9999px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #fff;
+  background: linear-gradient(135deg, #e5484d 0%, #b4232c 100%);
+  border: 1px solid rgba(255, 180, 180, 0.28);
+  transition: transform 0.12s ease, filter 0.14s ease, opacity 0.14s ease;
+}
+
+.danger-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.danger-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.danger-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.history-view-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 4px 18px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border-divider);
+  flex-shrink: 0;
+}
+
+.history-view-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.history-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 22px;
+  flex-shrink: 0;
+}
+
+.history-section__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 4px;
+}
+
+.history-section__count {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.playlist-inline-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(520px, 100%);
+  margin-top: 2px;
+}
+
+.playlist-inline-title,
+.playlist-inline-desc {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(10, 12, 18, 0.56);
+  color: var(--text-primary);
+  font-family: inherit;
+  padding: 8px 12px;
+  outline: none;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.playlist-inline-title {
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.playlist-inline-desc {
+  font-size: 13px;
+  line-height: 1.4;
+  resize: vertical;
+  min-height: 54px;
+}
+
+.playlist-inline-title:focus,
+.playlist-inline-desc:focus {
+  border-color: color-mix(in oklab, var(--accent) 70%, white 10%);
+  background: rgba(10, 12, 18, 0.74);
+}
+
+.playlist-inline-privacy {
+  align-self: flex-start;
+}
+
+.playlist-edit-hint {
+  margin: -4px 4px 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.secondary-pill-btn--danger {
+  color: #ff8b90;
+  border-color: rgba(229, 72, 77, 0.35);
+}
+
+.secondary-pill-btn--danger:hover:not(:disabled) {
+  background: rgba(229, 72, 77, 0.16);
+  border-color: rgba(229, 72, 77, 0.55);
+  color: #ffc5c8;
+}
+
+.playlist-shuffle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.playlist-shuffle-btn--active {
+  color: var(--accent-soft-ink);
+  background: color-mix(in oklab, var(--accent) 24%, rgba(255, 255, 255, 0.08));
+  border-color: color-mix(in oklab, var(--accent) 55%, rgba(255, 255, 255, 0.16));
+}
+
+.playlist-shuffle-btn--active:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--accent) 32%, rgba(255, 255, 255, 0.1));
+}
+
+.track-drag-handle {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  cursor: grab;
+  touch-action: none;
+  flex-shrink: 0;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.track-drag-handle:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.track-drag-handle:active {
+  cursor: grabbing;
+}
+
+body.is-dragging-tracks,
+body.is-dragging-tracks * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+
+.track-row--dragging {
+  opacity: 0.28;
+  background: color-mix(in oklab, var(--accent) 8%, transparent) !important;
+  border: 1px dashed color-mix(in oklab, var(--accent) 55%, transparent);
+}
+
+.track-row--drop-before,
+.track-row--drop-after {
+  position: relative;
+  transition: transform 0.14s ease;
+}
+
+.track-row--drop-before::before,
+.track-row--drop-after::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 3px;
+  border-radius: 9999px;
+  background: var(--accent);
+  box-shadow: 0 0 12px color-mix(in oklab, var(--accent) 85%, transparent);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.track-row--drop-before::before {
+  top: -2px;
+}
+
+.track-row--drop-after::after {
+  bottom: -2px;
+}
+
+.track-row--drop-before::after,
+.track-row--drop-after::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--accent);
+  box-shadow: 0 0 10px color-mix(in oklab, var(--accent) 90%, transparent);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.track-row--drop-before::after {
+  top: -4.5px;
+}
+
+.track-row--drop-after::before {
+  bottom: -4.5px;
+}
+
+.track-drag-ghost {
+  position: fixed;
+  z-index: 95;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: rgba(24, 29, 42, 0.94);
+  border: 1px solid color-mix(in oklab, var(--accent) 68%, white 18%);
+  box-shadow:
+    0 18px 42px rgba(0, 0, 0, 0.62),
+    0 0 0 1px color-mix(in oklab, var(--accent) 28%, transparent);
+  backdrop-filter: blur(14px);
+  transform: scale(1.015) rotate(-0.4deg);
+}
+
+.track-remove-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.track-remove-btn:hover {
+  background: rgba(229, 72, 77, 0.18);
+  color: #ff9ba0;
+}
+
+.playlist-recs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 24px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border-divider);
+  flex-shrink: 0;
+}
+
+.playlist-recs__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 4px;
+}
+
+.playlist-recs__sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.playlist-recs__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.playlist-rec-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  transition: background-color 0.14s ease;
+}
+
+.playlist-rec-row:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.playlist-rec-row--active {
+  background: color-mix(in oklab, var(--accent) 12%, rgba(255, 255, 255, 0.04));
+}
+
+.playlist-rec-row--active .track-row__title {
+  color: var(--accent);
+}
+
+.playlist-rec-row__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+}
+
+.playlist-rec-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 13px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.playlist-rec-add-btn:hover {
+  background: color-mix(in oklab, var(--accent) 22%, rgba(255, 255, 255, 0.08));
+  border-color: color-mix(in oklab, var(--accent) 55%, rgba(255, 255, 255, 0.16));
+  color: var(--accent-soft-ink);
+}
+
+
+
 
 
 

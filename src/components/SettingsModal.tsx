@@ -258,15 +258,6 @@ export function SettingsModal({
                     </button>
                   </div>
                 </div>
-
-                <SettingsSwitchRow
-                  label="Abrir vista grande al reproducir"
-                  sub="Expande el reproductor al elegir una canción"
-                  checked={settings.autoOpenExpanded}
-                  onToggle={() =>
-                    onUpdateSettings({ autoOpenExpanded: !settings.autoOpenExpanded })
-                  }
-                />
               </div>
             )}
 

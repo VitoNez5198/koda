@@ -756,6 +756,10 @@ pub async fn logout_ytm(app: AppHandle) -> Result<YtmAccount, String> {
         }
     }
 
+    if let Some(artist_cache) = app.try_state::<crate::ytmusic::ArtistPageCache>() {
+        artist_cache.0.lock().await.clear();
+    }
+
     let guest = YtmAccount::default();
     let _ = app.emit("ytm-auth-changed", guest.clone());
     Ok(guest)
