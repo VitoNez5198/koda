@@ -1,5 +1,15 @@
 # Notas de versión de Koda
 
+## 0.5.0 — 2026-12-22
+
+- **Playlists reales sincronizadas con YouTube Music:** ahora puedes crear playlists con nombre, descripción y privacidad (pública, no listada o privada), agregar o quitar canciones desde los menús contextuales, renombrar, cambiar descripción o privacidad y eliminar playlists propias directamente en tu cuenta (`playlist/create`, `browse/edit_playlist`, `playlist/delete`), reflejándose también en el celular.
+- **Editor dinámico de playlists:** nueva vista de edición inline en la propia playlist con edición rápida de título, descripción y privacidad, botón directo para quitar canciones y reordenamiento táctil mediante arrastrar y soltar (con tarjeta flotante, barra luminosa de inserción, ranura de origen punteada, cursor de arrastre y auto-scroll en listas largas), sincronizado con el orden real en YouTube Music.
+- **Recomendaciones acordes a cada playlist:** sección **Recomendado** dentro de las playlists editables con 5 pistas sugeridas a partir de múltiples canciones y artistas de la misma lista, botones **Agregar** y **Actualizar** y filtrado estricto para priorizar versiones de audio oficial (`ATV`) y evitar videos musicales o títulos duplicados.
+- **Suscripción a artistas y biblioteca ampliada:** botón interactivo **Seguir / Siguiendo** en la página de cada artista con contador de suscriptores sincronizado con tu cuenta, junto al nuevo filtro **Artistas** en Tu Biblioteca para consultar los artistas seguidos.
+- **Historial reciente sincronizado:** nuevo acceso a **Historial** junto a Inicio con las reproducciones reales de YouTube Music agrupadas por fecha (`Hoy`, `Ayer`, etc.), integración optimista de la sesión actual y reporte automático de reproducciones desde Koda tras unos segundos de escucha.
+- **Reproducción individual y vista expandida manual:** reproducir una canción suelta desde Inicio, Búsqueda, Historial, canciones populares de un artista, Recomendaciones o el modo edición de una playlist ahora la reproduce como pista individual sin crear colas ni radios automáticas. La vista expandida del reproductor pasa a ser estrictamente manual en toda la app (se eliminó la opción de apertura automática en Configuración).
+- **Botón Aleatorio directo y mejoras visuales:** nuevo botón **Aleatorio** en las cabeceras de playlists, álbumes y mixes que inicia la reproducción al azar inmediatamente, y alineación vertical corregida para los íconos dentro de los botones secundarios.
+
 ## 0.4.1 — 2026-12-22
 
 - Recuperación automática en transiciones de pista: invalida caché de audio vencida, mejora el respaldo con `yt-dlp` con tiempo límite y salta pistas no disponibles sin dejar la cola detenida en `00:00`.
