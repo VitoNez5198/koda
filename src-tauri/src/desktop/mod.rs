@@ -31,7 +31,7 @@ pub struct DesktopState {
 impl Default for DesktopState {
     fn default() -> Self {
         Self {
-            minimize_to_tray: AtomicBool::new(true),
+            minimize_to_tray: AtomicBool::new(false),
             mini_player_enabled: AtomicBool::new(false),
             main_inactive: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
@@ -234,12 +234,12 @@ pub fn handle_window_close_requested(window: &tauri::Window, api: &tauri::CloseR
     if window.label() != "main" {
         return;
     }
-    if state.should_minimize_to_tray() {
-        api.prevent_close();
-        #[cfg(windows)]
-        taskbar::mark_hidden(window.app_handle());
-        let _ = window.hide();
-        on_main_hidden_or_minimized(window.app_handle());
+    mini_player::flush_position(window.app_handle());
+    state.mark_quitting();
+    for (label, other) in window.app_handle().webview_windows() {
+        if label != "main" {
+            let _ = other.destroy();
+        }
     }
 }
 
@@ -258,6 +258,16 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
                 window.is_minimized().unwrap_or(false) || (size.width == 0 && size.height == 0);
             let visible = window.is_visible().unwrap_or(true);
             if minimized || !visible {
+                let state = window.state::<DesktopState>();
+                if minimized
+                    && visible
+                    && !state.is_main_inactive()
+                    && state.should_minimize_to_tray()
+                {
+                    #[cfg(windows)]
+                    taskbar::mark_hidden(window.app_handle());
+                    let _ = window.hide();
+                }
                 on_main_hidden_or_minimized(window.app_handle());
             } else {
                 on_main_restored(window.app_handle());

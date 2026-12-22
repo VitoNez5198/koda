@@ -12,12 +12,22 @@ const STREAM_TTL: Duration = Duration::from_secs(25 * 60);
 const VISITOR_TTL: Duration = Duration::from_secs(30 * 60);
 
 static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static PING_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 static VISITOR_CACHE: OnceLock<tokio::sync::RwLock<Option<(String, Instant)>>> = OnceLock::new();
 
 fn shared_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+fn ping_client() -> &'static reqwest::Client {
+    PING_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
     })
@@ -1773,14 +1783,18 @@ pub async fn set_ytm_like_status(
 
 #[tauri::command]
 pub async fn check_network_online() -> bool {
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()
-    else {
-        return false;
-    };
-    client
+    let client = ping_client();
+    if client
         .get("https://music.youtube.com/generate_204")
+        .send()
+        .await
+        .is_ok()
+    {
+        return true;
+    }
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    client
+        .get("https://www.google.com/generate_204")
         .send()
         .await
         .is_ok()
@@ -2183,17 +2197,16 @@ async fn run_yt_dlp(video_id: &str, format: &str, cookies: Option<&std::path::Pa
         "-g",
         "--no-playlist",
         "--no-warnings",
-        "--extractor-args",
-        "youtube:player_client=visionos,web;player_skip=webpage,configs",
     ]);
     if let Some(cookie_path) = cookies {
         cmd.arg("--cookies").arg(cookie_path);
     }
     cmd.arg(&url);
+    cmd.kill_on_drop(true);
 
-    let output = cmd
-        .output()
+    let output = tokio::time::timeout(Duration::from_secs(20), cmd.output())
         .await
+        .map_err(|_| "Tiempo de espera agotado al resolver el audio".to_string())?
         .map_err(|e| format!("No se pudo ejecutar yt-dlp: {e}"))?;
 
     if !output.status.success() {
@@ -2411,11 +2424,15 @@ async fn query_visionos(
 async fn resolve_via_innertube_visionos(
     video_id: &str,
     quality: &str,
+    force_refresh_visitor: bool,
 ) -> Result<(String, Option<u64>, Option<String>), String> {
-    let visitor = get_visitor_data(false).await?;
+    let visitor = get_visitor_data(force_refresh_visitor).await?;
     match query_visionos(video_id, quality, &visitor).await {
         Ok(res) => Ok(res),
-        Err(_) => {
+        Err(err) => {
+            if force_refresh_visitor {
+                return Err(err);
+            }
             let fresh = get_visitor_data(true).await?;
             query_visionos(video_id, quality, &fresh).await
         }
@@ -2429,6 +2446,7 @@ pub async fn resolve_audio_stream(
     video_id: String,
     quality: Option<String>,
     force_yt_dlp: Option<bool>,
+    bypass_cache: Option<bool>,
 ) -> Result<ResolvedStream, String> {
     if video_id.is_empty()
         || !video_id
@@ -2450,21 +2468,24 @@ pub async fn resolve_audio_stream(
         "256 kbps AAC".to_string()
     };
 
-    let bypass = force_yt_dlp.unwrap_or(false);
+    let use_yt_dlp = force_yt_dlp.unwrap_or(false);
+    let skip_cache = use_yt_dlp || bypass_cache.unwrap_or(false);
 
-    if !bypass {
-        if let Ok(guard) = state.entries.lock() {
-            if let Some((cached_url, cached_dur, cached_thumb, ts)) =
-                guard.get(&(video_id.clone(), q_key.clone()))
-            {
-                if ts.elapsed() < STREAM_TTL {
-                    return Ok(ResolvedStream {
-                        url: cached_url.clone(),
-                        quality_label,
-                        duration_sec: *cached_dur,
-                        thumbnail_url: cached_thumb.clone(),
-                    });
-                }
+    if skip_cache {
+        if let Ok(mut guard) = state.entries.lock() {
+            guard.remove(&(video_id.clone(), q_key.clone()));
+        }
+    } else if let Ok(guard) = state.entries.lock() {
+        if let Some((cached_url, cached_dur, cached_thumb, ts)) =
+            guard.get(&(video_id.clone(), q_key.clone()))
+        {
+            if ts.elapsed() < STREAM_TTL {
+                return Ok(ResolvedStream {
+                    url: cached_url.clone(),
+                    quality_label,
+                    duration_sec: *cached_dur,
+                    thumbnail_url: cached_thumb.clone(),
+                });
             }
         }
     }
@@ -2475,8 +2496,8 @@ pub async fn resolve_audio_stream(
         "bestaudio[ext=m4a]/bestaudio"
     };
 
-    let (url, duration_sec, thumbnail_url) = if !bypass {
-        match resolve_via_innertube_visionos(&video_id, &q_key).await {
+    let (url, duration_sec, thumbnail_url) = if !use_yt_dlp {
+        match resolve_via_innertube_visionos(&video_id, &q_key, skip_cache).await {
             Ok((direct_url, dur, thumb)) => (direct_url, dur, thumb),
             Err(_) => (fallback_yt_dlp(&app, &video_id, format_str).await?, None, None),
         }

@@ -338,11 +338,13 @@ export async function resolveAudioStream(
   videoId: string,
   quality: "128" | "256" = "256",
   forceYtDlp = false,
+  bypassCache = false,
 ): Promise<ResolvedStream> {
   return invoke<ResolvedStream>("resolve_audio_stream", {
     videoId,
     quality,
     forceYtDlp,
+    bypassCache,
   });
 }
 

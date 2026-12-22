@@ -283,12 +283,12 @@ export function SettingsModal({
                 <div className="settings-group">
                   <div className="settings-row">
                     <div className="settings-row__text">
-                      <div className="settings-row__label">Al cerrar la ventana</div>
+                      <div className="settings-row__label">Al minimizar la ventana</div>
                       <div className="settings-row__sub">
-                        Acción al pulsar el botón cerrar
+                        Al cerrar siempre se sale de Koda
                       </div>
                     </div>
-                    <div className="settings-segmented" role="group" aria-label="Al cerrar la ventana">
+                    <div className="settings-segmented" role="group" aria-label="Al minimizar la ventana">
                       <button
                         type="button"
                         className={`settings-segmented__btn ${
@@ -296,7 +296,7 @@ export function SettingsModal({
                         }`}
                         onClick={() => onUpdateSettings({ minimizeToTray: false })}
                       >
-                        Cerrar app
+                        Barra de tareas
                       </button>
                       <button
                         type="button"

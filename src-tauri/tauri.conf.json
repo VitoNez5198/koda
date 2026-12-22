@@ -21,7 +21,8 @@
         "center": true,
         "decorations": false,
         "resizable": true,
-        "backgroundColor": "#10131c"
+        "backgroundColor": "#10131c",
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required"
       }
     ],
     "security": {

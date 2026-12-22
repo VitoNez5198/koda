@@ -470,6 +470,7 @@ async fn refresh_ytm_session_silently(app: &AppHandle) -> SessionCheck {
     .skip_taskbar(true)
     .visible(false)
     .focused(false)
+    .additional_browser_args(crate::WEBVIEW_ADDITIONAL_BROWSER_ARGS)
     .build()
     else {
         return SessionCheck::Stale;
@@ -641,6 +642,7 @@ pub async fn open_ytm_login(
         .decorations(true)
         .visible(true)
         .focused(true)
+        .additional_browser_args(crate::WEBVIEW_ADDITIONAL_BROWSER_ARGS)
         .build()
         .map_err(|e| {
             let msg = format!("No se pudo abrir la ventana de Google: {e}");

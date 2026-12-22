@@ -195,6 +195,8 @@ type QueueMode = "collection" | "radio";
 
 interface StartPlaybackOptions {
   forceYtDlp?: boolean;
+  bypassCache?: boolean;
+  isAutoAdvance?: boolean;
   contextQueue?: Track[];
   queueIndex?: number;
   mode?: QueueMode;
@@ -392,8 +394,27 @@ export function App() {
   const inFlightPrefetchRef = useRef<Set<string>>(new Set());
   const hoverPrefetchTimerRef = useRef<number | null>(null);
   const retriedWithYtDlpRef = useRef<Set<string>>(new Set());
+  const consecutiveSkipFailuresRef = useRef<number>(0);
+  const consecutiveOfflineChecksRef = useRef<number>(0);
+  const wasPlayingBeforeOfflineRef = useRef<boolean>(false);
+  const stallTimerRef = useRef<number | null>(null);
+  const lastProgressTimeRef = useRef<number>(0);
+  const isPlayingRef = useRef<boolean>(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const audioLoadingRef = useRef<boolean>(audioLoading);
+  audioLoadingRef.current = audioLoading;
+  const currentTrackRef = useRef<Track>(currentTrack);
+  currentTrackRef.current = currentTrack;
+  const handleNextRef = useRef<((autoAdvance?: boolean) => void) | null>(null);
+  const startTrackPlaybackRef = useRef<
+    ((track: Track, options?: StartPlaybackOptions) => Promise<void>) | null
+  >(null);
   const radioPoolRef = useRef<Track[]>([]);
   const radioLoadingRef = useRef<boolean>(false);
+  const radioInFlightRef = useRef<{
+    version: number;
+    promise: Promise<Track[]>;
+  } | null>(null);
   const contextVersionRef = useRef<number>(0);
   const lyricsFullscreenOpenRef = useRef<boolean>(lyricsFullscreenOpen);
   lyricsFullscreenOpenRef.current = lyricsFullscreenOpen;
@@ -455,6 +476,13 @@ export function App() {
   const getActiveAudio = useCallback(() => {
     return getAudioBySlot(activeSlotRef.current);
   }, [getAudioBySlot]);
+
+  const clearStallTimer = useCallback(() => {
+    if (stallTimerRef.current !== null) {
+      window.clearTimeout(stallTimerRef.current);
+      stallTimerRef.current = null;
+    }
+  }, []);
 
   const updateTrackMeta = useCallback(
     (videoId: string, durationSec?: number | null, thumbnailUrl?: string | null) => {
@@ -812,6 +840,19 @@ export function App() {
   );
 
   const enterOfflineMode = useCallback(() => {
+    clearStallTimer();
+    const audioPlaying = Boolean(
+      (audioARef.current && !audioARef.current.paused) ||
+        (audioBRef.current && !audioBRef.current.paused),
+    );
+    if (
+      wasPlayingBeforeOfflineRef.current ||
+      isPlayingRef.current ||
+      audioLoadingRef.current ||
+      audioPlaying
+    ) {
+      wasPlayingBeforeOfflineRef.current = true;
+    }
     for (const audio of [audioARef.current, audioBRef.current]) {
       if (audio && !audio.paused) {
         audio.pause();
@@ -822,7 +863,7 @@ export function App() {
     wasOfflineRef.current = true;
     pendingOfflineSyncRef.current = true;
     setIsOffline(true);
-  }, []);
+  }, [clearStallTimer]);
 
   const checkAndRecoverConnection = useCallback(
     async (manual = false) => {
@@ -831,15 +872,55 @@ export function App() {
       if (manual) {
         setCheckingConnection(true);
       }
+      const resumeIfNeeded = () => {
+        if (!wasPlayingBeforeOfflineRef.current) return;
+        wasPlayingBeforeOfflineRef.current = false;
+        const track = currentTrackRef.current;
+        if (!track.videoId) {
+          setIsPlaying(true);
+          return;
+        }
+        const activeAudio = getActiveAudio();
+        if (
+          activeAudio &&
+          loadedVideoIdRef.current === track.videoId &&
+          activeAudio.src &&
+          activeAudio.readyState >= 2
+        ) {
+          void activeAudio.play().then(
+            () => setIsPlaying(true),
+            () => {
+              void startTrackPlaybackRef.current?.(track, {
+                bypassCache: true,
+                initialSeekSec: currentTimeSecRef.current,
+              });
+            },
+          );
+          return;
+        }
+        void startTrackPlaybackRef.current?.(track, {
+          bypassCache: true,
+          initialSeekSec: currentTimeSecRef.current,
+        });
+      };
       try {
         const online = isTauriRuntime()
           ? await invoke<boolean>("check_network_online").catch(() => false)
           : typeof navigator === "undefined" || navigator.onLine;
 
         if (!online) {
+          const browserOnline = typeof navigator === "undefined" || navigator.onLine;
+          if (!manual && !isOfflineRef.current && browserOnline) {
+            consecutiveOfflineChecksRef.current += 1;
+            if (consecutiveOfflineChecksRef.current < 2) {
+              return;
+            }
+          }
           enterOfflineMode();
           return;
         }
+
+        consecutiveOfflineChecksRef.current = 0;
 
         if (
           isOfflineRef.current ||
@@ -851,10 +932,14 @@ export function App() {
           if (!initialSyncedRef.current || pendingOfflineSyncRef.current) {
             syncRetryCountRef.current = 0;
             await syncAccountData(false);
+            if (!isOfflineRef.current) {
+              resumeIfNeeded();
+            }
           } else {
             wasOfflineRef.current = false;
             setIsOffline(false);
             showToast("Conexión restablecida");
+            resumeIfNeeded();
           }
         }
       } finally {
@@ -864,10 +949,14 @@ export function App() {
         }
       }
     },
-    [enterOfflineMode, showToast, syncAccountData],
+    [enterOfflineMode, getActiveAudio, showToast, syncAccountData],
   );
 
   const stopAllAudio = useCallback(() => {
+    clearStallTimer();
+    wasPlayingBeforeOfflineRef.current = false;
+    consecutiveOfflineChecksRef.current = 0;
+    consecutiveSkipFailuresRef.current = 0;
     if (syncRetryTimerRef.current) {
       window.clearTimeout(syncRetryTimerRef.current);
       syncRetryTimerRef.current = null;
@@ -878,6 +967,7 @@ export function App() {
     contextVersionRef.current += 1;
     radioPoolRef.current = [];
     radioLoadingRef.current = false;
+    radioInFlightRef.current = null;
     if (hoverPrefetchTimerRef.current) {
       window.clearTimeout(hoverPrefetchTimerRef.current);
       hoverPrefetchTimerRef.current = null;
@@ -990,12 +1080,13 @@ export function App() {
         window.clearTimeout(syncRetryTimerRef.current);
         syncRetryTimerRef.current = null;
       }
+      clearStallTimer();
     };
-  }, [checkAndRecoverConnection, enterOfflineMode]);
+  }, [checkAndRecoverConnection, clearStallTimer, enterOfflineMode]);
 
   useEffect(() => {
     if (!account.connected || !isTauriRuntime()) return;
-    const intervalMs = isOffline ? 4000 : 10000;
+    const intervalMs = isOffline ? 4000 : 15000;
     const timer = window.setInterval(() => {
       void checkAndRecoverConnection(false);
     }, intervalMs);
@@ -1144,6 +1235,13 @@ export function App() {
   const startTrackPlayback = useCallback(
     async (track: Track, options?: StartPlaybackOptions) => {
       const forceYtDlp = options?.forceYtDlp ?? false;
+      const bypassCache = (options?.bypassCache ?? false) || forceYtDlp;
+      let needsFreshResolve = bypassCache;
+      if (!options?.isAutoAdvance && !forceYtDlp && !bypassCache) {
+        consecutiveSkipFailuresRef.current = 0;
+      }
+      clearStallTimer();
+      lastProgressTimeRef.current = 0;
       const currentActive = getActiveAudio();
       const standbySlot: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
       const standbyAudio = getAudioBySlot(standbySlot);
@@ -1153,6 +1251,7 @@ export function App() {
         contextVersionRef.current += 1;
         radioPoolRef.current = [];
         radioLoadingRef.current = false;
+        radioInFlightRef.current = null;
 
         const base = options.contextQueue.length > 0 ? options.contextQueue : [track];
         const hasGivenIdx =
@@ -1236,7 +1335,7 @@ export function App() {
         return;
       }
 
-      if (!forceYtDlp) {
+      if (!bypassCache) {
         retriedWithYtDlpRef.current.delete(track.videoId);
 
         if (
@@ -1267,6 +1366,7 @@ export function App() {
           try {
             await standbyAudio.play();
             if (playRequestIdRef.current === reqId) {
+              consecutiveSkipFailuresRef.current = 0;
               setIsPlaying(true);
             }
             return;
@@ -1274,9 +1374,11 @@ export function App() {
             if (playRequestIdRef.current !== reqId) return;
             activeSlotRef.current = prevSlot;
             loadedVideoIdRef.current = null;
+            standbyVideoIdRef.current = null;
             standbyAudio.removeAttribute("src");
             standbyAudio.load();
             streamCacheRef.current.delete(track.videoId);
+            needsFreshResolve = true;
           }
         }
 
@@ -1296,6 +1398,7 @@ export function App() {
             try {
               await currentActive.play();
               if (playRequestIdRef.current === reqId) {
+                consecutiveSkipFailuresRef.current = 0;
                 setIsPlaying(true);
               }
               return;
@@ -1303,6 +1406,7 @@ export function App() {
               if (playRequestIdRef.current !== reqId) return;
               loadedVideoIdRef.current = null;
               streamCacheRef.current.delete(track.videoId);
+              needsFreshResolve = true;
             }
           } else {
             return;
@@ -1322,6 +1426,7 @@ export function App() {
           track.videoId,
           appSettingsRef.current.audioQuality,
           forceYtDlp,
+          needsFreshResolve,
         );
         if (playRequestIdRef.current !== reqId) return;
 
@@ -1349,28 +1454,64 @@ export function App() {
           await targetAudio.play();
         }
         if (playRequestIdRef.current === reqId) {
+          consecutiveSkipFailuresRef.current = 0;
           setIsPlaying(true);
         }
       } catch (err) {
         if (playRequestIdRef.current !== reqId) return;
-        setIsPlaying(false);
         if (isNetworkError(err)) {
+          setIsPlaying(false);
+          wasPlayingBeforeOfflineRef.current = true;
           enterOfflineMode();
           return;
         }
-        showToast(
-          typeof err === "string"
-            ? err
-            : "No se pudo reproducir esta pista",
-        );
+        if (!forceYtDlp && !retriedWithYtDlpRef.current.has(track.videoId)) {
+          retriedWithYtDlpRef.current.add(track.videoId);
+          streamCacheRef.current.delete(track.videoId);
+          void startTrackPlayback(track, {
+            forceYtDlp: true,
+            bypassCache: true,
+            queueIndex: options?.queueIndex,
+            initialSeekSec: startAt,
+            isAutoAdvance: options?.isAutoAdvance,
+          });
+          return;
+        }
+        setIsPlaying(false);
+        if (queueRef.current.length > 1 && consecutiveSkipFailuresRef.current < 3) {
+          consecutiveSkipFailuresRef.current += 1;
+          showToast("Pista no disponible, saltando a la siguiente…");
+          window.setTimeout(() => {
+            if (playRequestIdRef.current === reqId) {
+              handleNextRef.current?.(true);
+            }
+          }, 350);
+        } else {
+          showToast(
+            typeof err === "string"
+              ? err
+              : "No se pudo reproducir esta pista",
+          );
+        }
       } finally {
         if (playRequestIdRef.current === reqId) {
           setAudioLoading(false);
         }
       }
     },
-    [enterOfflineMode, getActiveAudio, getAudioBySlot, isMuted, recordTrackPlay, showToast, updateTrackMeta, volume],
+    [
+      clearStallTimer,
+      enterOfflineMode,
+      getActiveAudio,
+      getAudioBySlot,
+      isMuted,
+      recordTrackPlay,
+      showToast,
+      updateTrackMeta,
+      volume,
+    ],
   );
+  startTrackPlaybackRef.current = startTrackPlayback;
 
   const fetchNextSimilarTrack = useCallback(
     async (
@@ -1387,21 +1528,40 @@ export function App() {
         return Boolean(key) && excludeTitles.has(key);
       };
 
-      while (radioPoolRef.current.length > 0) {
-        const candidate = radioPoolRef.current.shift()!;
-        if (!isExcluded(candidate)) {
-          return candidate;
+      const takeFromPool = (): Track | null => {
+        while (radioPoolRef.current.length > 0) {
+          const candidate = radioPoolRef.current.shift()!;
+          if (!isExcluded(candidate)) {
+            return candidate;
+          }
         }
+        return null;
+      };
+
+      const pooled = takeFromPool();
+      if (pooled) return pooled;
+
+      if (radioInFlightRef.current && radioInFlightRef.current.version === expectedVersion) {
+        try {
+          await radioInFlightRef.current.promise;
+        } catch {
+          return null;
+        }
+        if (contextVersionRef.current !== expectedVersion) return null;
+        return takeFromPool();
       }
 
       if (!seedTrack.videoId || radioLoadingRef.current) return null;
       radioLoadingRef.current = true;
 
+      const promise = getYtmRadioMix(seedTrack.videoId).then((dtos) => dtos.map(dtoToTrack));
+      radioInFlightRef.current = { version: expectedVersion, promise };
+
       try {
-        const dtos = await getYtmRadioMix(seedTrack.videoId);
+        const tracks = await promise;
         if (contextVersionRef.current !== expectedVersion) return null;
 
-        const candidates = dtos.map(dtoToTrack).filter((t) => !isExcluded(t));
+        const candidates = tracks.filter((t) => !isExcluded(t));
         if (candidates.length === 0) return null;
 
         radioPoolRef.current = candidates.slice(1);
@@ -1409,7 +1569,12 @@ export function App() {
       } catch {
         return null;
       } finally {
-        radioLoadingRef.current = false;
+        if (radioInFlightRef.current?.promise === promise) {
+          radioInFlightRef.current = null;
+        }
+        if (contextVersionRef.current === expectedVersion) {
+          radioLoadingRef.current = false;
+        }
       }
     },
     [],
@@ -1428,6 +1593,7 @@ export function App() {
         if (
           warmAudioBuffer &&
           standbyAudio &&
+          loadedVideoIdRef.current !== vid &&
           standbyVideoIdRef.current !== vid
         ) {
           standbyVideoIdRef.current = vid;
@@ -1454,10 +1620,12 @@ export function App() {
           expiresAt: Date.now() + 20 * 60 * 1000,
         });
         updateTrackMeta(vid, stream.durationSec, stream.thumbnailUrl);
-        if (warmAudioBuffer && standbyAudio) {
+        const currentStandbySlot: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
+        const currentStandbyAudio = getAudioBySlot(currentStandbySlot);
+        if (warmAudioBuffer && currentStandbyAudio && loadedVideoIdRef.current !== vid) {
           standbyVideoIdRef.current = vid;
-          standbyAudio.src = stream.url;
-          standbyAudio.load();
+          currentStandbyAudio.src = stream.url;
+          currentStandbyAudio.load();
         }
       } catch {
         // Silencioso en precarga
@@ -1667,69 +1835,79 @@ export function App() {
     });
   }, [showToast]);
 
-  const handleNext = useCallback(() => {
-    if (queue.length === 0) return;
-    const currentIdx = resolveQueueIndex(queue, queueIndex, currentTrack.id);
-    let nextIdx = -1;
+  const handleNext = useCallback(
+    (autoAdvance = false) => {
+      if (queue.length === 0) return;
+      const currentIdx = resolveQueueIndex(queue, queueIndex, currentTrack.id);
+      let nextIdx = -1;
 
-    if (currentIdx + 1 < queue.length) {
-      nextIdx = currentIdx + 1;
-    } else if (repeatMode !== "off") {
-      nextIdx = 0;
-    } else {
-      const audio = getActiveAudio();
-      if (audio) {
-        audio.pause();
-      }
-      setIsPlaying(false);
+      if (currentIdx + 1 < queue.length) {
+        nextIdx = currentIdx + 1;
+      } else if (repeatMode !== "off") {
+        nextIdx = 0;
+      } else {
+        const audio = getActiveAudio();
+        if (audio) {
+          audio.pause();
+        }
+        setIsPlaying(false);
 
-      if (!currentTrack.videoId) {
-        setCurrentTimeSec(0);
-        return;
-      }
-
-      const versionAtStart = contextVersionRef.current;
-      const excludeIds = new Set<string>();
-      const excludeTitles = new Set<string>();
-      const currentKey = normalizeTitleKey(currentTrack.title);
-      if (currentKey) excludeTitles.add(currentKey);
-      for (const item of queue) {
-        excludeIds.add(item.id);
-        if (item.videoId) excludeIds.add(item.videoId);
-        const key = normalizeTitleKey(item.title);
-        if (key) excludeTitles.add(key);
-      }
-
-      void fetchNextSimilarTrack(
-        currentTrack,
-        excludeIds,
-        excludeTitles,
-        versionAtStart,
-      ).then((nextSim) => {
-        if (!nextSim || contextVersionRef.current !== versionAtStart) {
+        if (!currentTrack.videoId) {
           setCurrentTimeSec(0);
           return;
         }
-        const baseQueue = queueRef.current;
-        const idx = baseQueue.length;
-        setQueueMode("radio");
-        setQueue([...baseQueue, nextSim]);
-        setQueueIndex(idx);
-        void startTrackPlayback(nextSim, { queueIndex: idx });
-      });
-      return;
-    }
 
-    void startTrackPlayback(queue[nextIdx], { queueIndex: nextIdx });
-  }, [
-    currentTrack,
-    fetchNextSimilarTrack,
-    getActiveAudio,
-    queue,
-    queueIndex,
-    repeatMode,
-    startTrackPlayback,
-  ]);
+        const versionAtStart = contextVersionRef.current;
+        const excludeIds = new Set<string>();
+        const excludeTitles = new Set<string>();
+        const currentKey = normalizeTitleKey(currentTrack.title);
+        if (currentKey) excludeTitles.add(currentKey);
+        for (const item of queue) {
+          excludeIds.add(item.id);
+          if (item.videoId) excludeIds.add(item.videoId);
+          const key = normalizeTitleKey(item.title);
+          if (key) excludeTitles.add(key);
+        }
+
+        void fetchNextSimilarTrack(
+          currentTrack,
+          excludeIds,
+          excludeTitles,
+          versionAtStart,
+        ).then((nextSim) => {
+          if (!nextSim || contextVersionRef.current !== versionAtStart) {
+            setCurrentTimeSec(0);
+            return;
+          }
+          const baseQueue = queueRef.current;
+          const idx = baseQueue.length;
+          setQueueMode("radio");
+          setQueue([...baseQueue, nextSim]);
+          setQueueIndex(idx);
+          void startTrackPlayback(nextSim, {
+            queueIndex: idx,
+            isAutoAdvance: autoAdvance,
+          });
+        });
+        return;
+      }
+
+      void startTrackPlayback(queue[nextIdx], {
+        queueIndex: nextIdx,
+        isAutoAdvance: autoAdvance,
+      });
+    },
+    [
+      currentTrack,
+      fetchNextSimilarTrack,
+      getActiveAudio,
+      queue,
+      queueIndex,
+      repeatMode,
+      startTrackPlayback,
+    ],
+  );
+  handleNextRef.current = handleNext;
 
   const handlePrev = useCallback(() => {
     if (queue.length === 0) return;
@@ -1844,13 +2022,13 @@ export function App() {
 
   const mediaHandlersRef = useRef({
     togglePlay: handleTogglePlay,
-    next: handleNext,
+    next: () => handleNext(false),
     prev: handlePrev,
     seek: handleSeek,
   });
   mediaHandlersRef.current = {
     togglePlay: handleTogglePlay,
-    next: handleNext,
+    next: () => handleNext(false),
     prev: handlePrev,
     seek: handleSeek,
   };
@@ -1918,7 +2096,7 @@ export function App() {
       setCurrentTimeSec((prev) => {
         if (prev + 1 >= currentTrack.durationSec) {
           if (repeatMode === "one" || (repeatMode === "all" && queue.length <= 1)) return 0;
-          handleNext();
+          handleNext(true);
           return 0;
         }
         return prev + 1;
@@ -2533,7 +2711,7 @@ export function App() {
   const desktopHandlersRef = useRef<DesktopMediaHandlers>({
     togglePlay: handleTogglePlay,
     prev: handlePrev,
-    next: handleNext,
+    next: () => handleNext(false),
     seek: handleSeek,
     toggleLike: () => handleToggleLike(currentTrack),
     setVolume: (val: number) => {
@@ -2550,7 +2728,7 @@ export function App() {
   desktopHandlersRef.current = {
     togglePlay: handleTogglePlay,
     prev: handlePrev,
-    next: handleNext,
+    next: () => handleNext(false),
     seek: handleSeek,
     toggleLike: () => handleToggleLike(currentTrack),
     setVolume: (val: number) => {
@@ -2758,10 +2936,12 @@ export function App() {
   );
 
   const handleClearQueue = useCallback(() => {
+    clearStallTimer();
     playRequestIdRef.current += 1;
     contextVersionRef.current += 1;
     radioPoolRef.current = [];
     radioLoadingRef.current = false;
+    radioInFlightRef.current = null;
     unshuffledQueueRef.current = null;
     loadedVideoIdRef.current = null;
     standbyVideoIdRef.current = null;
@@ -3377,24 +3557,92 @@ export function App() {
       }}
       onTimeUpdate={(e) => {
         if (activeSlotRef.current !== slot) return;
-        if (
-          pendingInitialSeekRef.current !== null &&
-          e.currentTarget.currentTime < 1
-        ) {
+        const nowTime = e.currentTarget.currentTime;
+        if (Math.abs(nowTime - lastProgressTimeRef.current) >= 0.25) {
+          lastProgressTimeRef.current = nowTime;
+          clearStallTimer();
+        }
+        if (pendingInitialSeekRef.current !== null && nowTime < 1) {
           return;
         }
-        setCurrentTimeSec(Math.round(e.currentTarget.currentTime * 20) / 20);
+        setCurrentTimeSec(Math.round(nowTime * 20) / 20);
       }}
       onPlay={() => {
         if (activeSlotRef.current !== slot) return;
+        consecutiveSkipFailuresRef.current = 0;
+        clearStallTimer();
         setIsPlaying(true);
       }}
       onPause={() => {
         if (activeSlotRef.current !== slot) return;
+        clearStallTimer();
         setIsPlaying(false);
+      }}
+      onWaiting={(e) => {
+        if (activeSlotRef.current !== slot) return;
+        const audio = e.currentTarget;
+        const stuckVid = currentTrackRef.current.videoId;
+        if (
+          audio.paused ||
+          !stuckVid ||
+          loadedVideoIdRef.current !== stuckVid ||
+          stallTimerRef.current !== null
+        ) {
+          return;
+        }
+        const stuckTime = audio.currentTime;
+        stallTimerRef.current = window.setTimeout(() => {
+          stallTimerRef.current = null;
+          if (
+            activeSlotRef.current !== slot ||
+            audio.paused ||
+            loadedVideoIdRef.current !== stuckVid
+          ) {
+            return;
+          }
+          if (Math.abs(audio.currentTime - stuckTime) < 0.25 && audio.readyState < 3) {
+            void startTrackPlaybackRef.current?.(currentTrackRef.current, {
+              bypassCache: true,
+              initialSeekSec: stuckTime,
+              isAutoAdvance: true,
+            });
+          }
+        }, 15000);
+      }}
+      onStalled={(e) => {
+        if (activeSlotRef.current !== slot) return;
+        const audio = e.currentTarget;
+        const stuckVid = currentTrackRef.current.videoId;
+        if (
+          audio.paused ||
+          !stuckVid ||
+          loadedVideoIdRef.current !== stuckVid ||
+          stallTimerRef.current !== null
+        ) {
+          return;
+        }
+        const stuckTime = audio.currentTime;
+        stallTimerRef.current = window.setTimeout(() => {
+          stallTimerRef.current = null;
+          if (
+            activeSlotRef.current !== slot ||
+            audio.paused ||
+            loadedVideoIdRef.current !== stuckVid
+          ) {
+            return;
+          }
+          if (Math.abs(audio.currentTime - stuckTime) < 0.25 && audio.readyState < 3) {
+            void startTrackPlaybackRef.current?.(currentTrackRef.current, {
+              bypassCache: true,
+              initialSeekSec: stuckTime,
+              isAutoAdvance: true,
+            });
+          }
+        }, 15000);
       }}
       onEnded={() => {
         if (activeSlotRef.current !== slot) return;
+        clearStallTimer();
         const activeAudio = getAudioBySlot(slot);
         if (
           (repeatMode === "one" || (repeatMode === "all" && queue.length <= 1)) &&
@@ -3405,21 +3653,43 @@ export function App() {
           void activeAudio.play();
           return;
         }
-        handleNext();
+        handleNext(true);
       }}
       onError={(e) => {
-        if (activeSlotRef.current !== slot) return;
-        const vid = currentTrack.videoId;
+        if (activeSlotRef.current !== slot) {
+          standbyVideoIdRef.current = null;
+          return;
+        }
+        clearStallTimer();
+        const track = currentTrackRef.current;
+        const vid = track.videoId;
         if (vid && e.currentTarget.getAttribute("src")) {
           if (!retriedWithYtDlpRef.current.has(vid)) {
             retriedWithYtDlpRef.current.add(vid);
             streamCacheRef.current.delete(vid);
-            void startTrackPlayback(currentTrack, { forceYtDlp: true });
+            const resumeAt = e.currentTarget.currentTime > 2 ? e.currentTarget.currentTime : 0;
+            void startTrackPlaybackRef.current?.(track, {
+              forceYtDlp: true,
+              bypassCache: true,
+              initialSeekSec: resumeAt,
+              isAutoAdvance: true,
+            });
             return;
           }
           setAudioLoading(false);
           setIsPlaying(false);
-          showToast("El stream de audio expiró o no está disponible");
+          if (queueRef.current.length > 1 && consecutiveSkipFailuresRef.current < 3) {
+            const reqAtError = playRequestIdRef.current;
+            consecutiveSkipFailuresRef.current += 1;
+            showToast("Pista no disponible, saltando a la siguiente…");
+            window.setTimeout(() => {
+              if (playRequestIdRef.current === reqAtError) {
+                handleNextRef.current?.(true);
+              }
+            }, 350);
+          } else {
+            showToast("El stream de audio expiró o no está disponible");
+          }
         }
       }}
     />
@@ -3805,7 +4075,7 @@ export function App() {
         expandedPlayerOpen={expandedPlayerOpen}
         onTogglePlay={handleTogglePlay}
         onPrev={handlePrev}
-        onNext={handleNext}
+        onNext={() => handleNext(false)}
         onSeek={handleSeek}
         onVolumeChange={(val) => {
           setVolume(val);
@@ -3847,7 +4117,7 @@ export function App() {
           onClose={() => setLyricsFullscreenOpen(false)}
           onTogglePlay={handleTogglePlay}
           onPrev={handlePrev}
-          onNext={handleNext}
+          onNext={() => handleNext(false)}
           onSeek={handleSeek}
           onToggleLike={() => handleToggleLike(currentTrack)}
           onSelectQueueTrack={(track, idx) =>

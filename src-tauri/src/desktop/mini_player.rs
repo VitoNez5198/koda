@@ -489,6 +489,7 @@ pub fn show(app: &AppHandle) -> Result<(), String> {
     .resizable(false)
     .visible(false)
     .focused(false)
+    .additional_browser_args(crate::WEBVIEW_ADDITIONAL_BROWSER_ARGS)
     .build()
     .map_err(|e| format!("No se pudo crear el mini reproductor: {e}"))?;
 
