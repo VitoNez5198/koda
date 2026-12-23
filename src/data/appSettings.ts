@@ -116,7 +116,23 @@ export interface StoredPlaybackSession {
   isMuted: boolean;
   shuffle: boolean;
   repeat: RepeatMode;
+  accountKey?: string;
   savedAt: number;
+}
+
+export function getAccountKey(
+  account: { email?: string; name?: string } | null | undefined,
+): string {
+  if (!account) return "";
+  const email = (account.email ?? "").trim().toLowerCase();
+  if (email && email !== "conectado con google") {
+    return email;
+  }
+  const name = (account.name ?? "").trim().toLowerCase();
+  if (name && name !== "invitado" && name !== "cuenta de youtube music") {
+    return name;
+  }
+  return "";
 }
 
 function stripTrackLyrics(track: Track): Track {
@@ -217,6 +233,10 @@ export function loadPlaybackSession(): StoredPlaybackSession | null {
           : rawRepeat === "all" || rawRepeat === true
             ? "all"
             : "off",
+      accountKey:
+        typeof parsed.accountKey === "string" && parsed.accountKey.trim()
+          ? parsed.accountKey.trim().toLowerCase()
+          : undefined,
       savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : Date.now(),
     };
   } catch {

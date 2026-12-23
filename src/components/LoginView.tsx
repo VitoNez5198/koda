@@ -409,7 +409,18 @@ export function LoginView({
             </span>
           </button>
 
-          {authError && <div className="login-error-banner">{authError}</div>}
+          {authError && (
+            <div className="login-error-banner" role="alert">
+              <span
+                className="material-symbol login-error-banner__icon"
+                style={{ fontSize: 18 }}
+                aria-hidden="true"
+              >
+                error
+              </span>
+              <span>{authError}</span>
+            </div>
+          )}
 
           <p className="login-terms">
             Al continuar, aceptas los{" "}

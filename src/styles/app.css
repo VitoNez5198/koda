@@ -3224,13 +3224,23 @@ input:focus-visible {
 
 .login-error-banner {
   width: 100%;
-  padding: 9px 12px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
   border-radius: 12px;
   background: rgba(232, 17, 35, 0.18);
   border: 1px solid rgba(232, 17, 35, 0.38);
   color: #ffb3ba;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.login-error-banner__icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: #ff8a95;
 }
 
 .login-terms {

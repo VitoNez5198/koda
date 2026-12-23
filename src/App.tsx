@@ -55,6 +55,7 @@ import {
   RepeatMode,
   StoredPlaybackSession,
   clearPlaybackSession,
+  getAccountKey,
   loadAppSettings,
   saveAppSettings,
   loadPlaybackSession,
@@ -123,8 +124,15 @@ const GUEST_ACCOUNT: YtmAccount = {
 };
 
 interface SessionStatusDto {
-  status: "valid" | "refreshed" | "needs_login" | "offline" | "guest";
+  status: "valid" | "refreshed" | "needs_login" | "offline" | "guest" | "not_premium";
   account: YtmAccount;
+}
+
+interface AuthRejectionPayload {
+  code: string;
+  name: string;
+  email: string;
+  message: string;
 }
 
 interface ContextMenuState {
@@ -507,6 +515,9 @@ export function App() {
   const currentTimeSecRef = useRef<number>(currentTimeSec);
   currentTimeSecRef.current = currentTimeSec;
   const pendingInitialSeekRef = useRef<number | null>(null);
+  const prefetchTrackStreamRef = useRef<
+    ((track: Track, allowAudioCache?: boolean) => Promise<void>) | null
+  >(null);
   const appSettingsRef = useRef<AppSettings>(appSettings);
   appSettingsRef.current = appSettings;
   const accountConnectedRef = useRef<boolean>(account.connected);
@@ -531,6 +542,7 @@ export function App() {
     isMuted,
     shuffle,
     repeat: repeatMode,
+    accountKey: getAccountKey(account) || undefined,
     savedAt: Date.now(),
   });
   playbackSnapshotRef.current = {
@@ -544,6 +556,7 @@ export function App() {
     isMuted,
     shuffle,
     repeat: repeatMode,
+    accountKey: getAccountKey(account) || undefined,
     savedAt: Date.now(),
   };
 
@@ -796,6 +809,36 @@ export function App() {
               showToast("Sin conexión con YouTube Music. Reintentando…");
             }
             scheduleRetry();
+            return;
+          }
+          if (sessionCheck.status === "not_premium") {
+            pendingOfflineSyncRef.current = false;
+            syncRetryCountRef.current = 0;
+            accountConnectedRef.current = false;
+            stopAllAudio();
+            setAccount(GUEST_ACCOUNT);
+            setIsOffline(false);
+            setSessionNeedsLogin(false);
+            setInitialSynced(false);
+            setPlaylists(
+              mergeLibraryPlaylists(INITIAL_PLAYLISTS, savedLibraryItemsRef.current, []),
+            );
+            setHomeTracks(INITIAL_TRACKS);
+            setQuickAccess(QUICK_ACCESS);
+            setMixes(TODAY_MIXES);
+            setHomeShelves([]);
+            setExpandedShelf(null);
+            unshuffledQueueRef.current = null;
+            setQueue([]);
+            setQueueIndex(0);
+            setCurrentTrack(INITIAL_TRACKS[0]);
+            setLyricsLines([]);
+            setLikedIds([]);
+            setYtmTracksByBrowseId({});
+            setAuthError(
+              "Esta cuenta no tiene YouTube Premium ni YouTube Music Premium. Inicia sesión con una cuenta que tenga una suscripción activa.",
+            );
+            showToast("Se requiere YouTube Premium o YouTube Music Premium");
             return;
           }
           if (sessionCheck.status === "needs_login") {
@@ -1110,14 +1153,87 @@ export function App() {
     setNavIndex(0);
   }, []);
 
+  const restorePlaybackForAccount = useCallback((nextAccount: YtmAccount): boolean => {
+    if (!appSettingsRef.current.rememberPlayback) {
+      return false;
+    }
+    const saved = loadPlaybackSession();
+    if (!saved?.currentTrack?.videoId) {
+      return false;
+    }
+    const nextKey = getAccountKey(nextAccount);
+    if (saved.accountKey && nextKey && saved.accountKey !== nextKey) {
+      clearPlaybackSession();
+      return false;
+    }
+
+    const restorePos =
+      appSettingsRef.current.rememberPosition && saved.currentTimeSec > 0
+        ? saved.currentTimeSec
+        : 0;
+    setCurrentTrack(saved.currentTrack);
+    setQueue(saved.queue);
+    setQueueIndex(saved.queueIndex);
+    setQueueMode(saved.queueMode);
+    setAudioDurationSec(saved.durationSec);
+    setCurrentTimeSec(restorePos);
+    pendingInitialSeekRef.current = restorePos > 0 ? restorePos : null;
+    setShuffle(saved.shuffle);
+    setRepeatMode(saved.repeat);
+    setVolume(saved.volume);
+    setIsMuted(saved.isMuted);
+    window.setTimeout(() => {
+      void prefetchTrackStreamRef.current?.(saved.currentTrack, true);
+    }, 250);
+    return true;
+  }, []);
+
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
+    let unlistenAuth: (() => void) | undefined;
+    let unlistenRejected: (() => void) | undefined;
+    let unlistenExpired: (() => void) | undefined;
+
+    const resetLoggedOutView = () => {
+      accountConnectedRef.current = false;
+      stopAllAudio();
+      setPlaylists(
+        mergeLibraryPlaylists(INITIAL_PLAYLISTS, savedLibraryItemsRef.current, []),
+      );
+      setHomeTracks(INITIAL_TRACKS);
+      setQuickAccess(QUICK_ACCESS);
+      setMixes(TODAY_MIXES);
+      setHomeShelves([]);
+      setExpandedShelf(null);
+      unshuffledQueueRef.current = null;
+      setQueue([]);
+      setQueueIndex(0);
+      setCurrentTrack(INITIAL_TRACKS[0]);
+      setLyricsLines([]);
+      setLikedIds([]);
+      setYtmTracksByBrowseId({});
+      setInitialSynced(false);
+      setSessionNeedsLogin(false);
+    };
 
     if (isTauriRuntime()) {
       invoke<YtmAccount>("get_ytm_account")
         .then((acc) => {
           setAccount(acc);
+          accountConnectedRef.current = acc.connected;
           if (acc.connected) {
+            const savedKey = bootStateRef.current?.session?.accountKey;
+            const accKey = getAccountKey(acc);
+            if (savedKey && accKey && savedKey !== accKey) {
+              clearPlaybackSession();
+              unshuffledQueueRef.current = null;
+              setQueue([]);
+              setQueueIndex(0);
+              setQueueMode("collection");
+              setCurrentTrack(INITIAL_TRACKS[0]);
+              setCurrentTimeSec(0);
+              setAudioDurationSec(0);
+              pendingInitialSeekRef.current = null;
+            }
             void syncAccountData(false);
           }
         })
@@ -1129,43 +1245,56 @@ export function App() {
       listen<YtmAccount>("ytm-auth-changed", (event) => {
         const next = event.payload;
         setAccount(next);
+        accountConnectedRef.current = next.connected;
         setAuthError(null);
         setLoginPending(false);
         setAuthChecked(true);
         if (next.connected) {
+          restorePlaybackForAccount(next);
           void syncAccountData(true);
         } else {
-          stopAllAudio();
-          clearPlaybackSession();
-          setPlaylists(
-            mergeLibraryPlaylists(INITIAL_PLAYLISTS, savedLibraryItemsRef.current, []),
-          );
-          setHomeTracks(INITIAL_TRACKS);
-          setQuickAccess(QUICK_ACCESS);
-          setMixes(TODAY_MIXES);
-          setHomeShelves([]);
-          setExpandedShelf(null);
-          unshuffledQueueRef.current = null;
-          setQueue([]);
-          setQueueIndex(0);
-          setCurrentTrack(INITIAL_TRACKS[0]);
-          setLyricsLines([]);
-          setLikedIds([]);
-          setYtmTracksByBrowseId({});
-          setInitialSynced(false);
-          setSessionNeedsLogin(false);
+          resetLoggedOutView();
         }
       })
         .then((fn) => {
-          unlisten = fn;
+          unlistenAuth = fn;
+        })
+        .catch(() => {});
+
+      listen<AuthRejectionPayload>("ytm-auth-rejected", (event) => {
+        const payload = event.payload;
+        setAccount(GUEST_ACCOUNT);
+        setLoginPending(false);
+        setAuthChecked(true);
+        resetLoggedOutView();
+        setAuthError(payload.message);
+        showToast(
+          payload.code === "not_premium"
+            ? "Se requiere YouTube Premium o YouTube Music Premium"
+            : payload.message,
+        );
+      })
+        .then((fn) => {
+          unlistenRejected = fn;
+        })
+        .catch(() => {});
+
+      listen("ytm-session-expired", () => {
+        setSessionNeedsLogin(true);
+        showToast("Tu sesión de Google expiró. Reconecta tu cuenta.");
+      })
+        .then((fn) => {
+          unlistenExpired = fn;
         })
         .catch(() => {});
     }
 
     return () => {
-      if (unlisten) unlisten();
+      if (unlistenAuth) unlistenAuth();
+      if (unlistenRejected) unlistenRejected();
+      if (unlistenExpired) unlistenExpired();
     };
-  }, [stopAllAudio, syncAccountData]);
+  }, [restorePlaybackForAccount, showToast, stopAllAudio, syncAccountData]);
 
   useEffect(() => {
     const handleOnline = () => {
@@ -1731,6 +1860,7 @@ export function App() {
     },
     [getAudioBySlot, updateTrackMeta],
   );
+  prefetchTrackStreamRef.current = prefetchTrackStream;
 
   const schedulePrefetchTrack = useCallback(
     (track: Track) => {
@@ -2055,7 +2185,11 @@ export function App() {
 
   const persistPlaybackSession = useCallback(() => {
     const snap = playbackSnapshotRef.current;
-    if (!appSettingsRef.current.rememberPlayback || !snap.currentTrack.videoId) {
+    if (
+      !accountConnectedRef.current ||
+      !appSettingsRef.current.rememberPlayback ||
+      !snap.currentTrack.videoId
+    ) {
       return;
     }
     savePlaybackSession(snap);
@@ -2256,8 +2390,8 @@ export function App() {
 
   const handleLogout = async () => {
     setAuthError(null);
+    accountConnectedRef.current = false;
     stopAllAudio();
-    clearPlaybackSession();
     setPlaylists(
       mergeLibraryPlaylists(INITIAL_PLAYLISTS, savedLibraryItemsRef.current, []),
     );
@@ -4752,7 +4886,7 @@ export function App() {
                 currentTrackId={currentTrack.id}
                 likedSet={likedSet}
                 activeMenuTrackId={activeMenuTrackId}
-                onConnectAccount={() => void handleLoginGoogle(false)}
+                onConnectAccount={() => void handleLoginGoogle(true)}
                 onRefresh={() => void loadYtmHistory(true)}
                 onBackToHome={() => {
                   setHistoryOpen(false);
@@ -4862,7 +4996,7 @@ export function App() {
                       null)
                     : null
                 }
-                onConnectAccount={() => void handleLoginGoogle(false)}
+                onConnectAccount={() => void handleLoginGoogle(true)}
                 onBackToHome={() => {
                   setExpandedShelf(null);
                   setActivePlaylistId(null);

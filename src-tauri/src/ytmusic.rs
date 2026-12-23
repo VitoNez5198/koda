@@ -297,6 +297,52 @@ pub struct ResolvedStream {
     pub thumbnail_url: Option<String>,
 }
 
+async fn send_innertube_once(
+    app: &AppHandle,
+    url: &str,
+    payload: &Value,
+) -> Result<(reqwest::Response, bool), String> {
+    let client = shared_client();
+    let mut req = client
+        .post(url)
+        .header("Origin", auth::YTM_ORIGIN)
+        .header("Referer", format!("{}/", auth::YTM_ORIGIN))
+        .header("X-Origin", auth::YTM_ORIGIN)
+        .header("X-Youtube-Client-Name", "67")
+        .header("X-Youtube-Client-Version", auth::YTM_CLIENT_VERSION)
+        .header("User-Agent", auth::EDGE_USER_AGENT);
+
+    let mut had_session = false;
+    if let Some(session) = auth::load_session(app) {
+        had_session = true;
+        let auth_header =
+            auth::build_authorization_header(&session.cookie_header, &session.sapisid);
+        let auth_user = session.auth_user_str().to_string();
+        req = req
+            .header("Cookie", session.cookie_header)
+            .header("Authorization", auth_header)
+            .header("X-Goog-AuthUser", auth_user);
+    }
+
+    let resp = req
+        .json(payload)
+        .send()
+        .await
+        .map_err(|e| format!("Error conectando con YouTube Music: {e}"))?;
+
+    let set_cookies: Vec<String> = resp
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
+        .collect();
+    if !set_cookies.is_empty() {
+        auth::update_session_cookies(app, &set_cookies);
+    }
+
+    Ok((resp, had_session))
+}
+
 async fn innertube_post_with_visitor(
     app: &AppHandle,
     endpoint: &str,
@@ -317,44 +363,29 @@ async fn innertube_post_with_visitor(
         obj.insert("context".to_string(), json!({ "client": client_ctx }));
     }
 
-    let client = shared_client();
-
     let url = format!(
         "{}/youtubei/v1/{}?prettyPrint=false",
         auth::YTM_ORIGIN,
         endpoint
     );
 
-    let mut req = client
-        .post(&url)
-        .header("Origin", auth::YTM_ORIGIN)
-        .header("Referer", format!("{}/", auth::YTM_ORIGIN))
-        .header("X-Origin", auth::YTM_ORIGIN)
-        .header("X-Youtube-Client-Name", "67")
-        .header("X-Youtube-Client-Version", auth::YTM_CLIENT_VERSION)
-        .header("User-Agent", auth::EDGE_USER_AGENT);
+    let (mut resp, had_session) = send_innertube_once(app, &url, &payload).await?;
 
-    if let Some(session) = auth::load_session(app) {
-        req = req
-            .header("Cookie", session.cookie_header)
-            .header("Authorization", auth::generate_sapisidhash(&session.sapisid))
-            .header("X-Goog-AuthUser", "0");
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED && had_session {
+        if auth::try_refresh_session_after_unauthorized(app).await {
+            let (retry_resp, _) = send_innertube_once(app, &url, &payload).await?;
+            resp = retry_resp;
+        } else {
+            return Err(
+                "Tu sesión de Google expiró. Vuelve a iniciar sesión para continuar.".to_string(),
+            );
+        }
     }
 
-    let resp = req
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| format!("Error conectando con YouTube Music: {e}"))?;
-
-    let set_cookies: Vec<String> = resp
-        .headers()
-        .get_all(reqwest::header::SET_COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
-        .collect();
-    if !set_cookies.is_empty() {
-        auth::update_session_cookies(app, &set_cookies);
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED && had_session {
+        return Err(
+            "Tu sesión de Google expiró. Vuelve a iniciar sesión para continuar.".to_string(),
+        );
     }
 
     if !resp.status().is_success() {
@@ -2417,6 +2448,8 @@ async fn send_ytm_tracking_ping(app: &AppHandle, url: &str) {
     let Some(session) = auth::load_session(app) else {
         return;
     };
+    let auth_header = auth::build_authorization_header(&session.cookie_header, &session.sapisid);
+    let auth_user = session.auth_user_str().to_string();
     let resp = shared_client()
         .get(url)
         .header("Origin", auth::YTM_ORIGIN)
@@ -2426,8 +2459,8 @@ async fn send_ytm_tracking_ping(app: &AppHandle, url: &str) {
         .header("X-Youtube-Client-Version", auth::YTM_CLIENT_VERSION)
         .header("User-Agent", auth::EDGE_USER_AGENT)
         .header("Cookie", session.cookie_header)
-        .header("Authorization", auth::generate_sapisidhash(&session.sapisid))
-        .header("X-Goog-AuthUser", "0")
+        .header("Authorization", auth_header)
+        .header("X-Goog-AuthUser", auth_user)
         .send()
         .await;
 
@@ -2473,6 +2506,8 @@ pub async fn report_ytm_playback(app: AppHandle, video_id: String) -> Result<(),
         }
     });
 
+    let auth_header = auth::build_authorization_header(&session.cookie_header, &session.sapisid);
+    let auth_user = session.auth_user_str().to_string();
     let resp = shared_client()
         .post(format!("{}/youtubei/v1/player?prettyPrint=false", auth::YTM_ORIGIN))
         .header("Origin", auth::YTM_ORIGIN)
@@ -2485,8 +2520,8 @@ pub async fn report_ytm_playback(app: AppHandle, video_id: String) -> Result<(),
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
         )
         .header("Cookie", session.cookie_header)
-        .header("Authorization", auth::generate_sapisidhash(&session.sapisid))
-        .header("X-Goog-AuthUser", "0")
+        .header("Authorization", auth_header)
+        .header("X-Goog-AuthUser", auth_user)
         .json(&payload)
         .send()
         .await
