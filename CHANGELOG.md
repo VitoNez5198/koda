@@ -1,5 +1,12 @@
 # Notas de versión de Koda
 
+## 0.5.1 — 2026-12-23
+
+- **Recuperación automática ante errores `401 Unauthorized`:** al recibir un `401` en acciones autenticadas (como agregar o quitar canciones de playlists), Koda renueva silenciosamente las cookies de sesión y reintenta la operación automáticamente; si la sesión realmente expiró, muestra un aviso claro de reconexión. Además prioriza `SAPISID` de forma determinista y envía las firmas `SAPISIDHASH`, `SAPISID1PHASH` y `SAPISID3PHASH` juntas.
+- **Cierre de sesión y cambio de cuenta real:** limpieza completa de cookies de sesión y multi-cuenta de Google/YouTube en WebView2 (conservando cookies de dispositivo confiable 2FA), paso por cierre limpio de Google al cambiar de cuenta o entrar como invitado, y uso dinámico de `X-Goog-AuthUser` según la cuenta iniciada en lugar de dejarlo fijo en `0`.
+- **Validación de YouTube Premium / YouTube Music Premium:** al iniciar sesión y al verificar sesiones existentes, Koda valida si la cuenta tiene una suscripción activa; si detecta una cuenta gratuita, bloquea el acceso, limpia esas cookies y muestra una alerta clara en la pantalla de inicio de sesión para probar con otra cuenta.
+- **Conservación de la última pista y cola al relogear:** la última reproducción guardada en Koda ahora queda asociada a la cuenta sin borrarse al cerrar sesión; al volver a iniciar sesión con la misma cuenta se restauran tu pista y cola locales en lugar de pisarlas con el inicio de YouTube Music, y al cambiar a una cuenta distinta se reinicia limpia.
+
 ## 0.5.0 — 2026-12-22
 
 - **Playlists reales sincronizadas con YouTube Music:** ahora puedes crear playlists con nombre, descripción y privacidad (pública, no listada o privada), agregar o quitar canciones desde los menús contextuales, renombrar, cambiar descripción o privacidad y eliminar playlists propias directamente en tu cuenta (`playlist/create`, `browse/edit_playlist`, `playlist/delete`), reflejándose también en el celular.
